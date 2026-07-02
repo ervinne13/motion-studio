@@ -113,6 +113,7 @@ async function _fetchProjJobsHistory(projectId) {
     const map = new Map(jobs.map(j => [j.id, j]));
     _projJobsHistory.set(projectId, map);
     renderProjJobsDefault();
+    _syncProjElapsedTimer();
   } catch {}
 }
 
@@ -280,6 +281,18 @@ document.getElementById('btn-duplicate-project').addEventListener('click', async
 
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function _exportFilename(job) {
+  const raw = job.params?.projectName || state.project?.name || 'export';
+  const base = raw.trim().replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || 'export';
+  const t = job.params?.jobType;
+  if (t === 'rife-segment') {
+    const n = (job.params?.segmentIndex ?? 0) + 1;
+    return `${base}_seg${n}_2xfps.mp4`;
+  }
+  if (t === 'rife-2x') return `${base}_2xfps.mp4`;
+  return `${base}.mp4`;
 }
 
 // ── Asset list ─────────────────────────────────────────────────
@@ -579,8 +592,12 @@ document.getElementById('btn-gen-modal-confirm').addEventListener('click', async
     const data = await res.json();
     if (!res.ok) { alert(data.error || 'Failed to queue generation'); return; }
     [...data.jobs].reverse().forEach(watchJob);
+    renderProjJobsDefault();
     // Force-reconnect SSE so it dumps current job states (may have already transitioned from pending)
     _forceReconnectStream();
+    // Single status check after a few seconds — show if jobs moved to running/waiting
+    const _checkId = p.id;
+    setTimeout(() => { if (state.project?.id === _checkId) _fetchProjJobsHistory(_checkId); }, 3500);
   } catch (e) {
     console.error('Generate error:', e);
   }
@@ -1257,14 +1274,14 @@ function renderProjJobsDefault() {
       if (job.status === 'done' && job.result?.outputPath) {
         const pid  = job.params?.projectId;
         const file = job.result.outputPath.split('/').pop();
-        extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(file)}" onclick="event.stopPropagation()">↓ Download</a>`;
+        extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓ Download</a>`;
       }
     } else if (isAutoRender) {
       label = 'Auto Render';
       if (job.status === 'done' && job.result?.outputPath) {
         const pid  = job.params?.projectId;
         const file = job.result.outputPath.split('/').pop();
-        extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(file)}" onclick="event.stopPropagation()">↓ Download</a>`;
+        extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓ Download</a>`;
       }
     } else {
       const idx   = job.params?.segmentIndex ?? 0;
@@ -1272,6 +1289,11 @@ function renderProjJobsDefault() {
       const range = times ? ` | ${times.start.toFixed(1)}s – ${times.end.toFixed(1)}s` : '';
       const suffix = isEsrgan ? ' 2x' : isRifeSeg ? ' 2x FPS' : '';
       label = `Segment ${idx + 1}${suffix}${range}`;
+      if (isRifeSeg && job.status === 'done' && job.result?.outputPath) {
+        const pid  = job.params?.projectId;
+        const file = job.result.outputPath.split('/').pop();
+        extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓ Download</a>`;
+      }
     }
     const isRunning = job.status === 'running';
     const progressSpan = isRunning
@@ -1375,6 +1397,7 @@ document.querySelectorAll('.rail-btn').forEach(btn => {
     btn.classList.add('active');
     document.querySelectorAll('.panel-content').forEach(p => p.classList.remove('active'));
     document.getElementById(`panel-${btn.dataset.panel}`)?.classList.add('active');
+    if (btn.dataset.panel === 'project') renderProjJobsDefault();
   });
 });
 
@@ -2085,10 +2108,10 @@ function mobApply() {
         elapsed = `<span class="mob-elapsed" data-started-at="${job.startedAt}"></span>`;
       }
       let download = '';
-      if (status === 'done' && job.result?.outputPath && (t === 'auto-render' || t === 'rife-2x')) {
+      if (status === 'done' && job.result?.outputPath && (t === 'auto-render' || t === 'rife-2x' || t === 'rife-segment')) {
         const pid  = job.params?.projectId;
         const file = job.result.outputPath.split('/').pop();
-        download = `<a class="mob-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(file)}">↓</a>`;
+        download = `<a class="mob-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}">↓</a>`;
       }
       return `<div class="mob-job-row">
         <span class="mob-job-row-label">${escHtml(mobJobLabel(job))}</span>
@@ -2170,8 +2193,13 @@ document.getElementById('mob-btn-generate')?.addEventListener('click', async () 
 
 let _mobRenderPath = null;
 let _mobRenderName = null;
+const _mobBlobCache = new Map(); // path → blob URL
 
 function _mobShowRenderHero(path, projectName) {
+  if (path !== _mobRenderPath) {
+    // New render — remove stale hero so _mobPrependRenderHero re-inserts fresh
+    document.querySelector('#mob-body .mob-render-hero')?.remove();
+  }
   _mobRenderPath = path;
   _mobRenderName = projectName || 'export';
   _mobPrependRenderHero();
@@ -2181,18 +2209,66 @@ function _mobPrependRenderHero() {
   const bodyEl = document.getElementById('mob-body');
   if (!bodyEl || !_mobRenderPath) return;
   const existing = bodyEl.querySelector('.mob-render-hero');
-  if (existing) { existing.remove(); }
+  if (existing) return; // already rendered, don't re-inject
   const hero = document.createElement('div');
   hero.className = 'mob-render-hero';
+
+  const cachedBlob = _mobBlobCache.get(_mobRenderPath);
+  if (cachedBlob) {
+    _mobHeroShowVideo(hero, cachedBlob);
+  } else {
+    hero.innerHTML = `<button class="mob-render-load-btn">▶ Preview render</button>`;
+    hero.querySelector('.mob-render-load-btn').addEventListener('click', () => _mobHeroStartLoad(hero));
+  }
+  bodyEl.prepend(hero);
+}
+
+function _mobHeroShowVideo(hero, blobUrl) {
   hero.innerHTML = `
-    <video class="mob-render-video" src="${_mobRenderPath}" muted playsinline controls></video>
+    <video class="mob-render-video" src="${blobUrl}" muted playsinline controls></video>
     <button class="mob-render-download-btn">↓ Download</button>`;
+  hero.querySelector('.mob-render-video').play().catch(() => {});
   hero.querySelector('.mob-render-download-btn').addEventListener('click', () => {
     const a = document.createElement('a');
-    a.href = _mobRenderPath; a.download = `${_mobRenderName}.mp4`;
+    a.href = _mobRenderPath; a.download = escHtml(_mobRenderName) + '.mp4';
     document.body.appendChild(a); a.click(); a.remove();
   });
-  bodyEl.prepend(hero);
+}
+
+async function _mobHeroStartLoad(hero) {
+  const path = _mobRenderPath;
+  const statusEl = document.createElement('div');
+  statusEl.className = 'mob-render-loading';
+  statusEl.textContent = 'Downloading 0%';
+  hero.innerHTML = '';
+  hero.appendChild(statusEl);
+
+  try {
+    const res = await fetch(path);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const total = parseInt(res.headers.get('Content-Length') ?? '0', 10);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      statusEl.textContent = total
+        ? `Downloading ${Math.round(received / total * 100)}%`
+        : `Downloading ${(received / 1048576).toFixed(1)} MB`;
+    }
+
+    const blobUrl = URL.createObjectURL(new Blob(chunks, { type: 'video/mp4' }));
+    _mobBlobCache.set(path, blobUrl);
+    _mobHeroShowVideo(hero, blobUrl);
+  } catch (err) {
+    statusEl.textContent = 'Failed to load — tap to retry';
+    statusEl.style.cursor = 'pointer';
+    statusEl.addEventListener('click', () => _mobHeroStartLoad(hero), { once: true });
+  }
 }
 
 async function _mobLoadLatestRender() {
@@ -2261,7 +2337,10 @@ let _projElapsedTimer = null;
 function _projEtaInfo() {
   const p = state.project;
   if (!p) return null;
-  const projJobs = [..._jobs.values()].filter(j =>
+  const histMap  = _projJobsHistory.get(p.id) ?? new Map();
+  const merged   = new Map(histMap);
+  for (const [id, job] of _jobs) if (job.params?.projectId === p.id) merged.set(id, job);
+  const projJobs = [...merged.values()].filter(j =>
     j.params?.projectId === p.id && j.params?.jobType !== 'qwen-edit'
   );
   if (!projJobs.length) return null;
@@ -2297,7 +2376,7 @@ function _tickProjElapsed() {
   const fmt = secs => {
     const m = Math.floor(secs / 60);
     const s = Math.floor(secs % 60);
-    return m > 0 ? `${m}m` : `${s}s`;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
   };
   const elStr  = fmt(totalElapsed);
   const estStr = totalEstimated > 0 ? `~${fmt(totalEstimated)}` : null;

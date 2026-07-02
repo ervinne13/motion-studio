@@ -1564,7 +1564,7 @@ html, body {
 /* ── Project jobs default panel ──────────────────────────────── */
 #proj-jobs-panel { display: flex; flex-direction: column; overflow: hidden; }
 #proj-jobs-actions { padding: 8px 12px; border-bottom: 1px solid var(--sl-color-neutral-200); flex-shrink: 0; display: flex; align-items: center; gap: 10px; }
-#proj-elapsed-label { font-size: 11px; color: var(--sl-color-neutral-500); font-variant-numeric: tabular-nums; }
+#proj-elapsed-label { font-size: 11px; color: var(--sl-color-neutral-500); font-variant-numeric: tabular-nums; margin-left: auto; }
 #proj-jobs-list { overflow-y: auto; flex: 1; }
 .proj-job-item {
   display: flex; align-items: center; justify-content: space-between;
@@ -1635,6 +1635,17 @@ html, body {
   letter-spacing: .02em;
 }
 .mob-render-download-btn:active { background: #0f172a; }
+.mob-render-load-btn {
+  display: block; width: 100%; padding: 40px 16px;
+  background: #0f172a; color: #94a3b8; border: none;
+  font-size: 16px; font-weight: 600; cursor: pointer; letter-spacing: .03em;
+}
+.mob-render-load-btn:active { background: #1e293b; color: #fff; }
+.mob-render-loading {
+  padding: 40px 16px; text-align: center;
+  font-size: 15px; font-weight: 600; color: #60a5fa;
+  background: #0f172a;
+}
 .mob-empty { padding: 48px 16px; text-align: center; font-size: 15px; color: #64748b; }
 
 /* Mobile export modal */

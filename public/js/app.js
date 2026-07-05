@@ -933,6 +933,7 @@ function renderJob(job) {
   const isEsrgan       = job.params?.jobType === 'esrgan-2x';
   const isSeedvr       = job.params?.jobType === 'seedvr-1440';
   const isAutoRender   = job.params?.jobType === 'auto-render';
+  const isProbe        = job.params?.jobType === 'probe';
   const jobLabel = isRife2x
     ? '2x FPS'
     : isRifeSegment
@@ -945,6 +946,8 @@ function renderJob(job) {
     ? `Seg ${(job.params?.segmentIndex ?? 0) + 1} 1440p`
     : isQwen
     ? `Frame ${job.params?.frameIndex ?? '?'}${job.params?.nsfw ? ' (NSFW)' : ''}`
+    : isProbe
+    ? 'Probe'
     : `Seg ${(job.params?.segmentIndex ?? 0) + 1}`;
   const status   = job.status;
   const projName = job.params?.projectName ? escHtml(job.params.projectName) : '';
@@ -1268,6 +1271,8 @@ function showJobInPanel(jobId) {
     ? `2x FPS Render — ${job.status}`
     : isQwen
     ? `Frame ${job.params?.frameIndex ?? '?'}${job.params?.nsfw ? ' (NSFW)' : ''} — ${job.status}`
+    : job.params?.jobType === 'probe'
+    ? `Probe — ${job.status}`
     : `Segment ${seg} — ${job.status}`;
   _setPanelDetail(label);
 
@@ -1789,6 +1794,7 @@ function renderProjJobsDefault() {
     const isEsrgan     = jobType === 'esrgan-2x';
     const isSeedvr     = jobType === 'seedvr-1440';
     const isRifeSeg    = jobType === 'rife-segment';
+    const isProbe      = jobType === 'probe';
     const active       = job.id === activeJobId ? ' active' : '';
     let label, extra = '';
     if (isRife2x) {
@@ -1805,6 +1811,8 @@ function renderProjJobsDefault() {
         const file = job.result.outputPath.split('/').pop();
         extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓ Download</a>`;
       }
+    } else if (isProbe) {
+      label = 'Probe';
     } else {
       const idx   = job.params?.segmentIndex ?? 0;
       const times = segTimes[idx];
@@ -2696,6 +2704,7 @@ function mobApply() {
       if (t === 'esrgan-2x')   return `S${n} 2x`;
       if (t === 'seedvr-1440') return `S${n} 1440p`;
       if (t === 'rife-segment') return `S${n} 2x FPS`;
+      if (t === 'probe')        return 'Probe';
       return `S${n}`;
     };
 

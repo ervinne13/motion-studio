@@ -8,7 +8,7 @@ import { randomUUID } from 'crypto';
 
 dotenv.config();
 
-import { probeVideo, extractFrameRange, extractLastFrame, concatVideos, concatVideosWithXFade, mixAudio, convertFps, splitVideoAtFrame, hasAudioStream } from './lib/video.js';
+import { probeVideo, probeImageSize, extractFrameRange, extractLastFrame, concatVideos, concatVideosWithXFade, mixAudio, convertFps, splitVideoAtFrame, hasAudioStream } from './lib/video.js';
 import { basename } from 'path';
 import {
   createProject, loadProject, saveProject, withProjectLock,
@@ -725,8 +725,10 @@ app.post('/api/project/:id/wan22-generate', async (req, res) => {
 
 // ── Resolution presets ────────────────────────────────────────
 // Fixed presets pass a numeric megapixels value; the '720p' preset computes
-// megapixels dynamically so the SHORT side lands on ~720px at the clip's aspect
-// ratio (rounded to /16, which the model expects).
+// megapixels dynamically so the SHORT side lands on ~720px (rounded to /16).
+// NOTE: output resolution follows the REFERENCE IMAGE — the megapixels resize
+// (workflow node 138:102) is applied to the LoadImage node (58), not the motion
+// video — so the MP must be derived from the reference image's aspect, not the clip.
 function mpForShortSide(width, height, shortTarget = 720) {
   const shortSide  = Math.min(width, height);
   const longSide   = Math.max(width, height);
@@ -736,15 +738,14 @@ function mpForShortSide(width, height, shortTarget = 720) {
 }
 
 // Resolve a resolution setting (numeric MP string, or the '720p' dynamic preset)
-// into a concrete megapixels number. Uses stored clip dims, else probes on demand.
-async function resolveMegapixelsSetting(projectId, clip, requested, projectMegapixels) {
+// into a concrete megapixels number, sizing off the reference image that drives output.
+async function resolveMegapixelsSetting(projectId, refImageFilename, requested, projectMegapixels) {
   const val = requested ?? projectMegapixels ?? 0.5;
-  if (val === '720p' || val === 720) {
-    let { width, height } = clip;
-    if (!width || !height) {
-      ({ width, height } = await probeVideo(join(uploadsDir(projectId), clip.filename)));
-    }
-    return mpForShortSide(width, height, 720);
+  if ((val === '720p' || val === 720) && refImageFilename) {
+    try {
+      const { width, height } = await probeImageSize(join(uploadsDir(projectId), refImageFilename));
+      return mpForShortSide(width, height, 720);
+    } catch { return 0.5; } // fall back if the reference image can't be probed
   }
   const n = parseFloat(val);
   return isNaN(n) ? 0.5 : n;
@@ -781,7 +782,7 @@ app.post('/api/project/:id/generate', async (req, res) => {
 
     const resolvedSeed       = seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32));
     const resolvedPrompt     = prompt || project.defaultPrompt || '';
-    const resolvedMegapixels    = await resolveMegapixelsSetting(id, clip, megapixels, project.megapixels);
+    const resolvedMegapixels    = await resolveMegapixelsSetting(id, defaultRef, megapixels, project.megapixels);
     const resolvedRetryOnFailure = retryOnFailure ?? project.retryOnFailure ?? false;
     const genFps         = project.useSourceFps ? (clip.fps || 24) : (project.genFps || 24);
 
@@ -961,7 +962,7 @@ app.post('/api/project/:id/probe', async (req, res) => {
       prompt:             prompt || project.defaultPrompt || '',
       seed:               seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32)),
       mode:               project.mode || 'subject-replacement',
-      megapixels:         await resolveMegapixelsSetting(id, clip, megapixels, project.megapixels),
+      megapixels:         await resolveMegapixelsSetting(id, ref, megapixels, project.megapixels),
       outputPath,
       outputFile:         outFile,
       jobPrefix:          `motion-studio/probe_${stamp}`,

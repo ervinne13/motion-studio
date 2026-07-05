@@ -209,7 +209,7 @@ app.post('/api/project/:id/upload', upload.single('file'), async (req, res) => {
       const project = await loadProject(id);
       if (isVideo) {
         const clipId = `clip-${randomUUID().slice(0, 8)}`;
-        project.sourceClips.push({ id: clipId, filename: file.originalname, fps: videoMeta.fps, totalFrames: videoMeta.totalFrames });
+        project.sourceClips.push({ id: clipId, filename: file.originalname, fps: videoMeta.fps, totalFrames: videoMeta.totalFrames, width: videoMeta.width, height: videoMeta.height });
         if (project.sourceClips.length === 1) project.fps = videoMeta.fps;
       }
       if (!project.assets.includes(file.originalname)) project.assets.push(file.originalname);
@@ -723,6 +723,33 @@ app.post('/api/project/:id/wan22-generate', async (req, res) => {
   }
 });
 
+// ── Resolution presets ────────────────────────────────────────
+// Fixed presets pass a numeric megapixels value; the '720p' preset computes
+// megapixels dynamically so the SHORT side lands on ~720px at the clip's aspect
+// ratio (rounded to /16, which the model expects).
+function mpForShortSide(width, height, shortTarget = 720) {
+  const shortSide  = Math.min(width, height);
+  const longSide   = Math.max(width, height);
+  const aspect     = longSide / shortSide;
+  const targetLong = Math.round(shortTarget * aspect / 16) * 16;
+  return Math.round((shortTarget * targetLong) / 1e6 * 1000) / 1000;
+}
+
+// Resolve a resolution setting (numeric MP string, or the '720p' dynamic preset)
+// into a concrete megapixels number. Uses stored clip dims, else probes on demand.
+async function resolveMegapixelsSetting(projectId, clip, requested, projectMegapixels) {
+  const val = requested ?? projectMegapixels ?? 0.5;
+  if (val === '720p' || val === 720) {
+    let { width, height } = clip;
+    if (!width || !height) {
+      ({ width, height } = await probeVideo(join(uploadsDir(projectId), clip.filename)));
+    }
+    return mpForShortSide(width, height, 720);
+  }
+  const n = parseFloat(val);
+  return isNaN(n) ? 0.5 : n;
+}
+
 // ── Generate (enqueue per segment) ────────────────────────────
 // POST /api/project/:id/generate
 // Body: { clipId, segmentSec, genFps, prompt, seed, segIds? }
@@ -754,7 +781,7 @@ app.post('/api/project/:id/generate', async (req, res) => {
 
     const resolvedSeed       = seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32));
     const resolvedPrompt     = prompt || project.defaultPrompt || '';
-    const resolvedMegapixels    = megapixels ?? project.megapixels ?? 0.5;
+    const resolvedMegapixels    = await resolveMegapixelsSetting(id, clip, megapixels, project.megapixels);
     const resolvedRetryOnFailure = retryOnFailure ?? project.retryOnFailure ?? false;
     const genFps         = project.useSourceFps ? (clip.fps || 24) : (project.genFps || 24);
 
@@ -934,7 +961,7 @@ app.post('/api/project/:id/probe', async (req, res) => {
       prompt:             prompt || project.defaultPrompt || '',
       seed:               seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32)),
       mode:               project.mode || 'subject-replacement',
-      megapixels:         megapixels ?? project.megapixels ?? 0.5,
+      megapixels:         await resolveMegapixelsSetting(id, clip, megapixels, project.megapixels),
       outputPath,
       outputFile:         outFile,
       jobPrefix:          `motion-studio/probe_${stamp}`,
@@ -1367,7 +1394,7 @@ app.post('/api/project/:id/import-from-server', async (req, res) => {
         const alreadyClip = proj.sourceClips.some(c => c.filename === safeName);
         if (!alreadyClip) {
           const clipId = `clip-${randomUUID().slice(0, 8)}`;
-          proj.sourceClips.push({ id: clipId, filename: safeName, fps: videoMeta.fps, totalFrames: videoMeta.totalFrames });
+          proj.sourceClips.push({ id: clipId, filename: safeName, fps: videoMeta.fps, totalFrames: videoMeta.totalFrames, width: videoMeta.width, height: videoMeta.height });
           if (proj.sourceClips.length === 1) proj.fps = videoMeta.fps;
         }
       }

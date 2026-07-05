@@ -42,6 +42,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <button class="btn" id="btn-probe-sample" disabled title="Render one sample frame (~20-30s) to check the SCAIL identity before committing a full generation">⚡ Probe Sample Frame</button>
         <button class="btn" id="btn-export" disabled>▶ Render</button>
         <button class="btn btn-primary" id="btn-generate" disabled>Generate 0 →</button>
       </div>
@@ -185,6 +186,7 @@
                 <option value="0.25">0.25 MP — Test (~4min)</option>
                 <option value="0.5" selected>0.5 MP — Standard (~10min/seg)</option>
                 <option value="0.75">0.75 MP — High (~18min/seg)</option>
+                <option value="720p">720p — Force (native, per source)</option>
                 <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
               </select>
             </div>
@@ -525,6 +527,7 @@
             <option value="0.25">0.25 MP — Test</option>
             <option value="0.5" selected>0.5 MP — Standard (~10min/seg)</option>
             <option value="0.75">0.75 MP — High (~18min/seg)</option>
+            <option value="720p">720p — Force (native, per source)</option>
             <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
           </select>
         </div>
@@ -546,6 +549,19 @@
       <div class="modal-actions">
         <button class="modal-btn-cancel" id="btn-export-cancel">Cancel</button>
         <button class="btn btn-primary" id="btn-export-confirm">Render</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Probe sample frame modal -->
+  <div id="probe-modal" class="modal-backdrop" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="probe-modal-title">
+      <h2 class="modal-title" id="probe-modal-title">Sample Frame Probe</h2>
+      <p class="modal-desc" id="probe-modal-status">Rendering one sample frame (~20–30s) to check the SCAIL identity insertion…</p>
+      <img id="probe-modal-img" alt="Probe frame" hidden style="width:100%;border-radius:8px;display:block;margin:0 0 4px">
+      <div class="modal-actions">
+        <button class="modal-btn-cancel" id="btn-probe-modal-close">Close</button>
+        <button class="btn btn-primary" id="btn-probe-again" hidden>⚡ Probe again</button>
       </div>
     </div>
   </div>

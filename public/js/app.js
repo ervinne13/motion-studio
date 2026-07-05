@@ -548,6 +548,8 @@ function updateGenerateButton() {
   const n   = p?.segments.filter(s => s.selected !== false).length ?? 0;
   btn.textContent = `Generate ${n} →`;
   btn.disabled    = n === 0;
+  const probeBtn = document.getElementById('btn-probe-sample');
+  if (probeBtn) probeBtn.disabled = !(p?.sourceClips?.length);
 }
 
 document.getElementById('btn-generate').addEventListener('click', async () => {
@@ -812,7 +814,14 @@ const _pendingQwenJobs = new Map(); // jobId → true
 let _activeQwenJobId = null;
 
 // Estimated generation time: ~10 min per 81 frames, linear scale
-const _SECS_PER_FRAME = 600 / 81;
+// Per-frame seconds by resolution. Measured: 0.74MP → 4.4s/f; past ~0.8MP the
+// WanVAE spills VRAM and offloads, so cost jumps super-linearly (0.93MP/720p →
+// 17.2s/f, i.e. ~23min/81-frame segment vs ~6min at 640p).
+function _secsPerFrame(megapixels) {
+  const mp = parseFloat(megapixels);
+  if (!mp || isNaN(mp)) return 600 / 81; // legacy fallback (~7.4s) when unknown
+  return mp > 0.8 ? 17.2 : 5.95 * mp;
+}
 // Qwen image edit typically finishes in 1–1.5 min
 const _QWEN_ESTIMATED_SECS = 90;
 
@@ -823,7 +832,7 @@ function _estimatePct(job) {
   const elapsed   = (Date.now() - new Date(job.startedAt)) / 1000;
   const isQwen    = job.params?.jobType === 'qwen-edit';
   const isRife2x  = job.params?.jobType === 'rife-2x';
-  const estimated = isQwen ? _QWEN_ESTIMATED_SECS : isRife2x ? _RIFE2X_ESTIMATED_SECS : (job.params?.frameCount ?? 81) * _SECS_PER_FRAME;
+  const estimated = isQwen ? _QWEN_ESTIMATED_SECS : isRife2x ? _RIFE2X_ESTIMATED_SECS : (job.params?.frameCount ?? 81) * _secsPerFrame(job.params?.megapixels);
   return `~${Math.min(99, Math.round((elapsed / estimated) * 100))}%`;
 }
 
@@ -835,7 +844,7 @@ setInterval(() => {
     const elapsed   = (Date.now() - new Date(startedAt)) / 1000;
     const isQwen    = !!el.dataset.isQwen;
     const isRife2x  = !!el.dataset.isRife2x;
-    const estimated = isQwen ? _QWEN_ESTIMATED_SECS : isRife2x ? _RIFE2X_ESTIMATED_SECS : (parseInt(el.dataset.frameCount, 10) || 81) * _SECS_PER_FRAME;
+    const estimated = isQwen ? _QWEN_ESTIMATED_SECS : isRife2x ? _RIFE2X_ESTIMATED_SECS : (parseInt(el.dataset.frameCount, 10) || 81) * _secsPerFrame(el.dataset.megapixels);
     el.textContent  = `~${Math.min(99, Math.round((elapsed / estimated) * 100))}%`;
   });
   // Redraw timeline to tick running-segment progress bars
@@ -950,7 +959,7 @@ function renderJob(job) {
 
   const label = projName ? `${projName}  ${jobLabel}` : jobLabel;
   const right = isRunning
-    ? `<span class="job-pct" data-started-at="${job.startedAt ?? ''}" data-frame-count="${job.params?.frameCount ?? 81}"${isQwen ? ' data-is-qwen="1"' : ''}${isRife2x ? ' data-is-rife2x="1"' : ''}>${_estimatePct(job)}</span>`
+    ? `<span class="job-pct" data-started-at="${job.startedAt ?? ''}" data-frame-count="${job.params?.frameCount ?? 81}" data-megapixels="${job.params?.megapixels ?? ''}"${isQwen ? ' data-is-qwen="1"' : ''}${isRife2x ? ' data-is-rife2x="1"' : ''}>${_estimatePct(job)}</span>`
     : `<span class="job-badge job-badge-${status}">${status}</span>`;
 
   card.innerHTML = `
@@ -1126,6 +1135,11 @@ async function onJobDone(job) {
     onRenderComplete(job);
     return;
   }
+
+  // Probe result is shown in the probe modal, not synced to a segment. Guard here:
+  // a workspace probe carries the first segment's id, and the segment-sync logic
+  // below would otherwise overwrite that segment's video with the probe PNG.
+  if (t === 'probe') return;
 
   if (job.params?.jobType === 'wan22-i2v') {
     const p = state.project;
@@ -1693,7 +1707,7 @@ function _projJobProgress(job) {
   const elapsed  = (Date.now() - new Date(job.startedAt)) / 1000;
   const jobType  = job.params?.jobType ?? '';
   const estimated = jobType === 'rife-2x' ? _RIFE2X_ESTIMATED_SECS
-    : (job.params?.frameCount ?? 81) * _SECS_PER_FRAME;
+    : (job.params?.frameCount ?? 81) * _secsPerFrame(job.params?.megapixels);
   const pct = Math.min(99, Math.round((elapsed / estimated) * 100));
   return `~${pct}% | ${_fmtElapsed(job.startedAt, null)}`;
 }
@@ -1705,7 +1719,7 @@ setInterval(() => {
     const elapsed   = (Date.now() - new Date(startedAt)) / 1000;
     const jobType   = el.dataset.jobType ?? '';
     const estimated = jobType === 'rife-2x' ? _RIFE2X_ESTIMATED_SECS
-      : (parseInt(el.dataset.frameCount, 10) || 81) * _SECS_PER_FRAME;
+      : (parseInt(el.dataset.frameCount, 10) || 81) * _secsPerFrame(el.dataset.megapixels);
     const pct = Math.min(99, Math.round((elapsed / estimated) * 100));
     el.textContent = `~${pct}% | ${_fmtElapsed(startedAt, null)}`;
   });
@@ -1805,7 +1819,7 @@ function renderProjJobsDefault() {
     }
     const isRunning = job.status === 'running';
     const progressSpan = isRunning
-      ? `<span class="proj-job-progress" data-started-at="${job.startedAt ?? ''}" data-frame-count="${job.params?.frameCount ?? 81}" data-job-type="${job.params?.jobType ?? ''}">${_projJobProgress(job)}</span>`
+      ? `<span class="proj-job-progress" data-started-at="${job.startedAt ?? ''}" data-frame-count="${job.params?.frameCount ?? 81}" data-megapixels="${job.params?.megapixels ?? ''}" data-job-type="${job.params?.jobType ?? ''}">${_projJobProgress(job)}</span>`
       : '';
     let elapsed = '';
     if (job.startedAt && job.completedAt) {
@@ -2397,6 +2411,69 @@ document.getElementById('btn-export-cancel')?.addEventListener('click', () => {
   document.getElementById('export-modal').hidden = true;
 });
 
+// ── Probe sample frame ─────────────────────────────────────────
+// Manual 1-frame probe of the current project — check the SCAIL identity before
+// committing a full generation (build many projects, probe/polish, run overnight).
+let _probeInFlight = false;
+
+async function _pollJobStatus(jobId, { intervalMs = 2000, timeoutMs = 5 * 60 * 1000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (res.ok) {
+      const { job } = await res.json();
+      if (job && ['done', 'failed', 'cancelled'].includes(job.status)) return job;
+    }
+    await new Promise(r => setTimeout(r, intervalMs));
+  }
+  throw new Error('Probe timed out');
+}
+
+async function onProbeSample() {
+  const p = state.project;
+  if (!p || _probeInFlight) return;
+  const clip = p.sourceClips?.[0];
+  if (!clip) { showToast('Upload a source clip first', 'error'); return; }
+
+  const statusEl = document.getElementById('probe-modal-status');
+  const imgEl    = document.getElementById('probe-modal-img');
+  const againBtn = document.getElementById('btn-probe-again');
+  statusEl.textContent = 'Rendering one sample frame (~20–30s) to check the SCAIL identity insertion…';
+  statusEl.hidden = false;
+  imgEl.hidden    = true;
+  againBtn.hidden = true;
+  document.getElementById('probe-modal').hidden = false;
+
+  _probeInFlight = true;
+  try {
+    const res  = await fetch(`/api/project/${p.id}/probe`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ clipId: clip.id }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Probe failed');
+    const job = await _pollJobStatus(data.jobId);
+    if (job.status !== 'done' || !job.result?.outputPath) throw new Error(job.error || 'Probe did not complete');
+    const file = job.result.outputPath.split('/').pop();
+    imgEl.src       = `/media/${p.id}/generated/${encodeURIComponent(file)}?t=${Date.now()}`;
+    imgEl.hidden    = false;
+    statusEl.hidden = true;
+    againBtn.hidden = false;
+  } catch (e) {
+    statusEl.textContent = e.message;
+    statusEl.hidden = false;
+  } finally {
+    _probeInFlight = false;
+  }
+}
+
+document.getElementById('btn-probe-sample')?.addEventListener('click', onProbeSample);
+document.getElementById('btn-probe-again')?.addEventListener('click', onProbeSample);
+document.getElementById('btn-probe-modal-close')?.addEventListener('click', () => {
+  document.getElementById('probe-modal').hidden = true;
+});
+
 document.getElementById('export-modal')?.addEventListener('click', e => {
   if (e.target === document.getElementById('export-modal'))
     document.getElementById('export-modal').hidden = true;
@@ -2879,7 +2956,7 @@ function _projEtaInfo() {
   for (const j of projJobs) {
     const jobType  = j.params?.jobType ?? '';
     const est = jobType === 'rife-2x' ? _RIFE2X_ESTIMATED_SECS
-      : (j.params?.frameCount ?? 81) * _SECS_PER_FRAME;
+      : (j.params?.frameCount ?? 81) * _secsPerFrame(j.params?.megapixels);
     totalEstimated += est;
 
     if (j.status === 'done' && j.startedAt && j.completedAt) {

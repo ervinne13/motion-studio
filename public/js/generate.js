@@ -11,6 +11,7 @@ document.getElementById('btn-advanced').addEventListener('click', () => {
 });
 
 document.getElementById('btn-generate').addEventListener('click', onGenerate);
+document.getElementById('btn-probe').addEventListener('click', onProbe);
 wireZone('input-video', 'zone-video', 'video-name', true);
 wireZone('input-image', 'zone-image', 'image-name', false);
 
@@ -23,7 +24,9 @@ function setStatus(msg, type = 'info') {
 }
 
 function updateGenerateBtn() {
-  document.getElementById('btn-generate').disabled = !(_videoFile && _imageFile);
+  const ready = !!(_videoFile && _imageFile);
+  document.getElementById('btn-generate').disabled = !ready;
+  document.getElementById('btn-probe').disabled    = !ready;
 }
 
 // ── Project creation ─────────────────────────────────────────────
@@ -167,4 +170,70 @@ async function onGenerate() {
     btn.disabled = false;
     btn.textContent = 'Generate';
   }
+}
+
+// ── Probe (single-frame SCAIL check) ─────────────────────────────
+async function onProbe() {
+  if (!_projectId || !_videoFile || !_imageFile) return;
+  const btn    = document.getElementById('btn-probe');
+  const genBtn = document.getElementById('btn-generate');
+  btn.disabled = true; genBtn.disabled = true;
+  const origLabel = btn.textContent;
+  btn.textContent = 'Probing…';
+  setStatus('Rendering 1-frame probe (~20-30s)…', 'info');
+
+  try {
+    const id     = _projectId;
+    const mode   = document.getElementById('sel-mode').value;
+    const fps    = parseInt(document.getElementById('adv-fps').value, 10) || 24;
+    const prompt = document.getElementById('adv-prompt').value.trim();
+    const seed   = parseInt(document.getElementById('adv-seed').value, 10);
+
+    // Keep probe params in sync with what Generate will use.
+    await fetch(`/api/project/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode,
+        genFps: fps,
+        defaultPrompt: prompt || '',
+        defaultSeed: isNaN(seed) ? -1 : seed,
+      }),
+    });
+
+    const res  = await fetch(`/api/project/${id}/probe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clipId: _videoFile.clipId }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Probe failed');
+
+    const job = await pollJob(data.jobId);
+    if (job.status !== 'done') throw new Error(job.error || 'Probe did not complete');
+
+    document.getElementById('probe-img').src = `${data.mediaUrl}?t=${Date.now()}`;
+    document.getElementById('probe-result').hidden = false;
+    setStatus('Probe ready — check the face, then Generate if it landed.', 'success');
+  } catch (e) {
+    setStatus(e.message, 'error');
+  } finally {
+    btn.textContent = origLabel;
+    updateGenerateBtn();
+  }
+}
+
+// Poll a job until it reaches a terminal state (done / failed / cancelled).
+async function pollJob(jobId, { intervalMs = 2000, timeoutMs = 5 * 60 * 1000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (res.ok) {
+      const { job } = await res.json();
+      if (job && ['done', 'failed', 'cancelled'].includes(job.status)) return job;
+      if (job?.progress?.phase) setStatus(`Probe: ${job.progress.phase}…`, 'info');
+    }
+    await new Promise(r => setTimeout(r, intervalMs));
+  }
+  throw new Error('Probe timed out');
 }

@@ -183,8 +183,9 @@
               <label for="gen-resolution">Resolution</label>
               <select class="form-control" id="gen-resolution">
                 <option value="0.25">0.25 MP — Test (~4min)</option>
-                <option value="0.5" selected>0.5 MP — Standard (~10min)</option>
-                <option value="0.75">0.75 MP — High (~15min)</option>
+                <option value="0.5" selected>0.5 MP — Standard (~10min/seg)</option>
+                <option value="0.75">0.75 MP — High (~18min/seg)</option>
+                <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
               </select>
             </div>
             <div class="field-group" style="flex-direction:row;align-items:center;gap:8px">
@@ -212,7 +213,7 @@
           <div class="preview-area" id="preview-area">
             <div class="preview-placeholder" id="preview-placeholder">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" style="width:56px;height:56px;color:var(--sl-color-neutral-300)"><circle cx="12" cy="12" r="10"/><polygon points="10,8 16,12 10,16" fill="currentColor" stroke="none"/></svg>
-              <p>No preview — import a video to begin</p>
+              <p>No preview</p>
             </div>
             <video id="preview-video"     hidden playsinline></video>
             <video id="preview-video-buf" hidden playsinline muted></video>
@@ -276,10 +277,46 @@
 
         <!-- Asset image viewer -->
         <div id="asset-props" hidden>
-          <div class="asset-props-img-wrap">
-            <img id="asset-props-img" src="" alt="">
+          <button id="btn-start-segment" class="btn btn-primary btn-start-segment" hidden>Start Segment →</button>
+          <div class="asset-props-split">
+            <div class="asset-props-details" id="asset-props-details"></div>
+            <div class="asset-props-img-wrap">
+              <img id="asset-props-img" src="" alt="">
+            </div>
           </div>
-          <div class="asset-props-details" id="asset-props-details"></div>
+        </div>
+
+        <!-- Wan 2.2 segment editor -->
+        <div id="wan22-seg-editor" hidden>
+          <div class="wan22-editor-body">
+            <div class="wan22-editor-cols">
+              <!-- Left: form -->
+              <div class="wan22-editor-form">
+                <div class="field-group">
+                  <label for="wan22-prompt-input">Prompt</label>
+                  <textarea class="form-control" id="wan22-prompt-input" rows="6" placeholder="Describe the motion and scene…"></textarea>
+                </div>
+                <div class="field-group">
+                  <label for="wan22-duration-input">Duration (s)</label>
+                  <input class="form-control" type="number" id="wan22-duration-input" value="3" min="1" max="10" step="0.5">
+                </div>
+                <label class="wan22-generate-check">
+                  <input type="checkbox" id="wan22-seg-selected" checked>
+                  <span id="wan22-seg-check-label">Segment 1 · 16fps · 49 frames</span>
+                </label>
+                <button class="btn btn-primary" id="btn-wan22-generate-seg" style="width:100%;margin-top:8px">Generate →</button>
+              </div>
+              <!-- Right: preview -->
+              <div class="wan22-editor-preview">
+                <div class="field-label" style="margin-bottom:6px">Preview</div>
+                <div class="support-drop-zone wan22-first-frame-zone" id="wan22-first-frame-drop">
+                  <svg viewBox="0 0 20 20" fill="currentColor" style="width:18px;height:18px;flex-shrink:0"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clip-rule="evenodd"/></svg>
+                  <span id="wan22-first-frame-label">Drop image</span>
+                </div>
+                <video id="wan22-preview-video" controls hidden style="width:100%;border-radius:6px;margin-top:8px;max-height:200px"></video>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Segment options panel -->
@@ -308,6 +345,10 @@
             <button class="pause-all-btn" id="btn-upscale-done" title="Queue ESRGAN 2x upscale for all done segments">
               <svg viewBox="0 0 20 20" fill="currentColor" width="13" height="13"><path fill-rule="evenodd" d="M3.293 9.707a1 1 0 010-1.414l6-6a1 1 0 011.414 0l6 6a1 1 0 01-1.414 1.414L11 5.414V17a1 1 0 11-2 0V5.414L4.707 9.707a1 1 0 01-1.414 0z" clip-rule="evenodd"/></svg>
               Upscale Done
+            </button>
+            <button class="pause-all-btn danger-btn" id="btn-cancel-project" title="Cancel all pending jobs for this project">
+              <svg viewBox="0 0 20 20" fill="currentColor" width="13" height="13"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+              Cancel
             </button>
             <button class="pause-all-btn" id="btn-pause-all">
               <svg id="pause-icon" viewBox="0 0 20 20" fill="currentColor" width="13" height="13"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
@@ -415,6 +456,34 @@
 
   </div><!-- /app -->
 
+  <!-- New project type modal -->
+  <div id="new-project-modal" class="modal-backdrop" hidden>
+    <div class="modal-box new-proj-modal-box" role="dialog" aria-modal="true">
+      <h2 class="modal-title">New Project</h2>
+      <p class="modal-desc">Choose a project type to get started.</p>
+      <div class="new-proj-cards">
+        <button class="new-proj-card" data-mode="subject-replacement">
+          <div class="new-proj-card-icon">🎭</div>
+          <div class="new-proj-card-title">Subject Replacement</div>
+          <div class="new-proj-card-desc">Replace subjects in a source video using AI motion control.</div>
+        </button>
+        <button class="new-proj-card" data-mode="motion-capture">
+          <div class="new-proj-card-icon">🎬</div>
+          <div class="new-proj-card-title">Motion Control</div>
+          <div class="new-proj-card-desc">Generate video guided by source video motion.</div>
+        </button>
+        <button class="new-proj-card" data-mode="video-generation">
+          <div class="new-proj-card-icon">✨</div>
+          <div class="new-proj-card-title">Video Generation</div>
+          <div class="new-proj-card-desc">Generate video from still images using Wan 2.2 — build a storyboard, one segment per image.</div>
+        </button>
+      </div>
+      <div class="modal-actions">
+        <button class="modal-btn-cancel" id="btn-new-proj-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Generate modal -->
   <div id="generate-modal" class="modal-backdrop" hidden>
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="gen-modal-title">
@@ -425,14 +494,14 @@
           <label for="gen-modal-name" style="font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Project Name</label>
           <input class="form-control" id="gen-modal-name" type="text">
         </div>
-        <div class="field-group">
+        <div class="field-group" id="gen-modal-mode-row">
           <label for="gen-modal-mode" style="font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Generation Mode</label>
           <select class="form-control" id="gen-modal-mode">
             <option value="subject-replacement">Subject Replacement</option>
             <option value="motion-capture">Motion Capture</option>
           </select>
         </div>
-        <div class="field-group">
+        <div class="field-group" id="gen-modal-prompt-row">
           <label for="gen-modal-prompt" style="font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Prompt</label>
           <textarea class="form-control" id="gen-modal-prompt" rows="3" placeholder="Describe the generation for this batch…"></textarea>
         </div>
@@ -446,26 +515,17 @@
             <label for="gen-modal-auto-render" style="margin:0;cursor:pointer;font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Auto Render On Finish</label>
           </div>
           <div id="gen-modal-render-opts" style="display:none;flex-direction:column;gap:6px;padding-left:20px">
-            <div style="flex-direction:row;align-items:center;gap:8px;display:flex">
-              <input type="checkbox" id="gen-modal-audio" checked>
-              <label for="gen-modal-audio" style="margin:0;cursor:pointer;font-size:12px;color:var(--sl-color-neutral-600)">Include audio from source video</label>
-            </div>
-            <div style="flex-direction:row;align-items:center;gap:8px;display:flex">
-              <input type="checkbox" id="gen-modal-upscale">
-              <label for="gen-modal-upscale" style="margin:0;cursor:pointer;font-size:12px;color:var(--sl-color-neutral-600)">2x Upscale per segment (ESRGAN)</label>
-            </div>
-            <div style="flex-direction:row;align-items:center;gap:8px;display:flex">
-              <input type="checkbox" id="gen-modal-rife" checked>
-              <label for="gen-modal-rife" style="margin:0;cursor:pointer;font-size:12px;color:var(--sl-color-neutral-600)">2x FPS Frame Interpolation</label>
-            </div>
+            <!-- Shared post-processing options injected by app.js (prefix: gen-modal) -->
+            <div id="gen-modal-pp"></div>
           </div>
         </div>
-        <div class="field-group">
+        <div class="field-group" id="gen-modal-resolution-row">
           <label for="gen-modal-resolution" style="font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Resolution</label>
           <select class="form-control" id="gen-modal-resolution">
             <option value="0.25">0.25 MP — Test</option>
-            <option value="0.5" selected>0.5 MP — Standard (~640p)</option>
-            <option value="0.75">0.75 MP — High (~15min)</option>
+            <option value="0.5" selected>0.5 MP — Standard (~10min/seg)</option>
+            <option value="0.75">0.75 MP — High (~18min/seg)</option>
+            <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
           </select>
         </div>
       </div>
@@ -481,21 +541,26 @@
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
       <h2 class="modal-title" id="export-modal-title">Render Video</h2>
       <p class="modal-desc">Concatenates all generated segments into a single file.</p>
-      <label class="modal-check-row">
-        <input type="checkbox" id="export-audio-check" checked>
-        Include audio from source video
-      </label>
-      <label class="modal-check-row">
-        <input type="checkbox" id="export-upscale-check" checked>
-        Use 2x upscaled segments (ESRGAN) if available
-      </label>
-      <label class="modal-check-row">
-        <input type="checkbox" id="export-2xfps-check" checked>
-        2x FPS (RIFE interpolation)
-      </label>
+      <!-- Shared post-processing options injected by app.js (prefix: export) -->
+      <div id="export-pp" style="display:flex;flex-direction:column;gap:8px"></div>
       <div class="modal-actions">
         <button class="modal-btn-cancel" id="btn-export-cancel">Cancel</button>
         <button class="btn btn-primary" id="btn-export-confirm">Render</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cancel project jobs modal -->
+  <div id="cancel-project-modal" class="modal-backdrop" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <h2 class="modal-title">Cancel Project Generations?</h2>
+      <p style="color:var(--sl-color-neutral-600);font-size:0.875rem;margin:0 0 20px">
+        This will cancel all <strong>pending and waiting</strong> jobs for this project.
+        The currently running job will not be interrupted.
+      </p>
+      <div class="modal-actions">
+        <button class="modal-btn-cancel" id="btn-cancel-project-no">Keep Jobs</button>
+        <button class="btn" style="background:var(--sl-color-danger-600);color:#fff" id="btn-cancel-project-yes">Cancel Pending</button>
       </div>
     </div>
   </div>

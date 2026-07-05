@@ -41,6 +41,9 @@ let scrollX       = 0;
 let playheadFrame = null;
 export let selectedSegId = null;
 
+// Hit area for the wan22 "chain next segment" button
+let _wan22ChainBtn = null; // { x, y, r, segId }
+
 // thumb cache: `clipId:frameIndex` → HTMLImageElement | 'loading'
 const thumbCache = new Map();
 let thumbFetchTimer = null;
@@ -79,6 +82,12 @@ export function timelineClearSelection() {
   draw();
 }
 
+export function timelineSelectSegment(segId) {
+  selectedSegId = segId;
+  draw();
+  document.dispatchEvent(new CustomEvent('segment:select', { detail: { segId } }));
+}
+
 export function timelineRedraw() { draw(); }
 
 export function timelinePatchSegment(segId, patch) {
@@ -94,8 +103,12 @@ export function timelineSetProject(p) {
   // Build flat layout: each segment gets a timelineStart offset
   let offset = 0;
   segLayout = (p.segments || []).map(seg => {
-    const entry = { ...seg, timelineStart: offset };
-    offset += seg.frameCount;
+    // wan22-i2v segments derive frameCount from durationSec (floor(dur*fps+1), fps=16)
+    const fc = seg.segType === 'wan22-i2v'
+      ? Math.floor((seg.durationSec ?? 3) * 16 + 1)
+      : seg.frameCount;
+    const entry = { ...seg, frameCount: fc, timelineStart: offset };
+    offset += fc;
     return entry;
   });
   totalTLFrames = offset;
@@ -206,6 +219,7 @@ function drawEmpty() {
       ctx.beginPath(); ctx.moveTo(0, (i + 1) * rh); ctx.lineTo(W, (i + 1) * rh); ctx.stroke();
     }
   }
+  const _emptyIsVideoGen = project?.mode === 'video-generation';
   if (dragOverTrail) {
     ctx.fillStyle = 'rgba(99,102,241,0.10)';
     ctx.fillRect(16, 8, W - 32, H - 16);
@@ -214,12 +228,17 @@ function drawEmpty() {
     ctx.setLineDash([]);
     ctx.fillStyle = '#6366f1'; ctx.font = 'bold 13px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('+ drop to add segments', W / 2, H / 2);
+    ctx.fillText(_emptyIsVideoGen ? '+ drop image to add segment' : '+ drop to add segments', W / 2, H / 2);
   } else {
     ctx.fillStyle = '#9ca3af';
     ctx.font = '13px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('Drag a video from the assets panel to add segments', W / 2, 2.5 * rh);
+    ctx.fillText(
+      _emptyIsVideoGen
+        ? 'Drag an image from the assets panel to add a segment'
+        : 'Drag a video from the assets panel to add segments',
+      W / 2, 2.5 * rh
+    );
   }
 }
 
@@ -276,22 +295,25 @@ function drawSegments() {
 
     // Label (only if there's enough room)
     if (w > 40) {
-      const clip        = project.sourceClips?.find(c => c.id === seg.sourceClipId);
-      const effectiveFps = project.useSourceFps && clip?.fps ? clip.fps : (project.genFps ?? 24);
-      const genFrames   = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : (project.genFramesPerSegment ?? 81);
-      const fpsLabel    = project.useSourceFps && clip?.fps ? `${clip.fps % 1 === 0 ? clip.fps : clip.fps.toFixed(2)} fps` : `${effectiveFps}fps`;
-      // First segment of each clip is always base; others depend on useBaseWorkflow flag
-      const prevSeg     = idx > 0 ? segLayout[idx - 1] : null;
-      const isFirstOfClip = !prevSeg || prevSeg.sourceClipId !== seg.sourceClipId;
-      const isBase      = isFirstOfClip || !!seg.useBaseWorkflow;
-      const workflowLabel = isBase ? 'Base Motion' : 'Extended Motion';
       ctx.fillStyle = '#374151';
       ctx.font = `11px system-ui, sans-serif`;
       ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.save();
       ctx.rect(Math.max(x, 0), segY, Math.min(w, W - Math.max(x, 0)), rh);
       ctx.clip();
-      ctx.fillText(`Segment ${idx + 1} . ${fpsLabel} . ${genFrames} Frames | ${workflowLabel}`, Math.max(x, 0) + 20, segY + rh / 2);
+      if (seg.segType === 'wan22-i2v') {
+        ctx.fillText(`Segment ${idx + 1} · 16fps · ${seg.frameCount} frames`, Math.max(x, 0) + 20, segY + rh / 2);
+      } else {
+        const clip         = project.sourceClips?.find(c => c.id === seg.sourceClipId);
+        const effectiveFps = project.useSourceFps && clip?.fps ? clip.fps : (project.genFps ?? 24);
+        const genFrames    = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : (project.genFramesPerSegment ?? 81);
+        const fpsLabel     = project.useSourceFps && clip?.fps ? `${clip.fps % 1 === 0 ? clip.fps : clip.fps.toFixed(2)} fps` : `${effectiveFps}fps`;
+        const prevSeg      = idx > 0 ? segLayout[idx - 1] : null;
+        const isFirstOfClip = !prevSeg || prevSeg.sourceClipId !== seg.sourceClipId;
+        const isBase       = isFirstOfClip || !!seg.useBaseWorkflow;
+        const workflowLabel = isBase ? 'Base Motion' : 'Extended Motion';
+        ctx.fillText(`Segment ${idx + 1} . ${fpsLabel} . ${genFrames} Frames | ${workflowLabel}`, Math.max(x, 0) + 20, segY + rh / 2);
+      }
       ctx.restore();
     }
 
@@ -314,10 +336,12 @@ function drawSegments() {
       ctx.beginPath(); ctx.moveTo(rx, segY); ctx.lineTo(rx, segY + rh); ctx.stroke();
     }
 
-    // Ref row (row 1)
-    const refY    = rh;
-    const hasRef  = !!seg.referenceImage;
-    const isHover = seg.id === dragOverSegId;
+    // Ref row (row 1) — for wan22: shows firstFrameImage; for others: referenceImage
+    const refY      = rh;
+    const refFile   = seg.segType === 'wan22-i2v' ? seg.firstFrameImage : seg.referenceImage;
+    const hasRef    = !!refFile;
+    const isHover   = seg.id === dragOverSegId;
+    const refLabel  = seg.segType === 'wan22-i2v' ? (hasRef ? '1st frame' : '+ image') : (hasRef ? refFile.replace(/\.[^.]+$/, '').slice(0, Math.floor(w / 7)) : '+');
 
     if (isHover) {
       ctx.fillStyle = '#dbeafe';
@@ -332,13 +356,10 @@ function drawSegments() {
     if (w > 20) {
       ctx.fillStyle = hasRef ? '#15803d' : isHover ? '#1d4ed8' : '#d1d5db';
       ctx.font = '10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const label = hasRef
-        ? seg.referenceImage.replace(/\.[^.]+$/, '').slice(0, Math.floor(w / 7))
-        : '+';
       ctx.save();
       ctx.rect(Math.max(x, 0), refY, Math.min(w, W - Math.max(x, 0)), rh);
       ctx.clip();
-      ctx.fillText(label, Math.max(x + w / 2, 10), refY + rh / 2);
+      ctx.fillText(refLabel, Math.max(x + w / 2, 10), refY + rh / 2);
       ctx.restore();
     }
 
@@ -468,6 +489,7 @@ function drawFrameThumbs() {
   if (p < 20) {
     // Low zoom: one representative thumbnail per segment
     segLayout.forEach(seg => {
+      if (!seg.sourceClipId) return; // wan22-i2v segments have no source clip
       const x = seg.timelineStart * ppf() - scrollX;
       const w = seg.frameCount * ppf();
       if (x + w < 0 || x > W) return;
@@ -499,7 +521,7 @@ function drawFrameThumbs() {
     const seg = segLayout.find(
       s => tlFrame >= s.timelineStart && tlFrame < s.timelineStart + s.frameCount
     );
-    if (!seg) continue;
+    if (!seg || !seg.sourceClipId) continue; // skip wan22-i2v segments
 
     const clipFrame = seg.startFrame + (tlFrame - seg.timelineStart);
     const key       = `${seg.sourceClipId}:${clipFrame}`;
@@ -525,9 +547,9 @@ function drawClipBoundaries() {
   if (!project.sourceClips || project.sourceClips.length < 2) return;
 
   const rh = rowH();
-  // A boundary is wherever sourceClipId changes between consecutive segments
+  // A boundary is wherever sourceClipId changes between consecutive segments (skip wan22)
   for (let i = 1; i < segLayout.length; i++) {
-    if (segLayout[i].sourceClipId !== segLayout[i - 1].sourceClipId) {
+    if (segLayout[i].sourceClipId && segLayout[i].sourceClipId !== segLayout[i - 1].sourceClipId) {
       const x = segLayout[i].timelineStart * ppf() - scrollX;
       if (x < 0 || x > W) continue;
       ctx.strokeStyle = '#6366f1'; ctx.lineWidth = 2;
@@ -564,6 +586,25 @@ function drawOverlays() {
     }
   }
 
+  // wan22 chain-next button: "+" circle just past the last segment
+  _wan22ChainBtn = null;
+  if (project?.mode === 'video-generation' && segLayout.length > 0) {
+    const last   = segLayout[segLayout.length - 1];
+    const lastRx = last.timelineStart * p + last.frameCount * p - scrollX;
+    const btnX   = lastRx + 18;
+    const btnY   = H / 2;
+    const btnR   = 11;
+    if (btnX - btnR >= 0 && btnX + btnR < W) {
+      _wan22ChainBtn = { x: btnX, y: btnY, r: btnR, segId: last.id };
+      ctx.fillStyle = last.generatedVideo ? '#3b82f6' : '#9ca3af';
+      ctx.beginPath(); ctx.arc(btnX, btnY, btnR, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 15px system-ui';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('+', btnX, btnY + 1);
+    }
+  }
+
   // Trail drop hint
   if (segLayout.length > 0) {
     const last   = segLayout[segLayout.length - 1];
@@ -571,6 +612,7 @@ function drawOverlays() {
     if (trailX < W - 40) {
       const boxW = Math.min(140, W - trailX - 12);
       const hintCx = trailX + 6 + boxW / 2;
+      const isVideoGen = project?.mode === 'video-generation';
       if (dragOverTrail) {
         ctx.fillStyle = 'rgba(99,102,241,0.12)';
         ctx.fillRect(trailX + 6, 4, boxW, H - 8);
@@ -579,7 +621,7 @@ function drawOverlays() {
         ctx.strokeRect(trailX + 6, 4, boxW, H - 8);
         ctx.fillStyle = '#6366f1'; ctx.font = 'bold 10px system-ui';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('+ append clip', hintCx, H / 2);
+        ctx.fillText(isVideoGen ? '+ add segment' : '+ append clip', hintCx, H / 2);
       } else {
         ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1;
         ctx.setLineDash([5, 4]);
@@ -587,7 +629,7 @@ function drawOverlays() {
         ctx.setLineDash([]);
         ctx.fillStyle = '#d1d5db'; ctx.font = '10px system-ui';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('drag video here', hintCx, H / 2);
+        ctx.fillText(isVideoGen ? 'drag image here' : 'drag video here', hintCx, H / 2);
       }
     }
   }
@@ -596,18 +638,31 @@ function drawOverlays() {
 // ── Playhead from player ───────────────────────────────────────
 document.addEventListener('player:timeupdate', e => {
   if (!project || !segLayout.length) return;
-  const { currentTime, clipId, fps, isPlaying } = e.detail;
+  const { currentTime, clipId, fps, isPlaying, segId } = e.detail;
 
-  const frameIdx = Math.floor(currentTime * fps);
-  const seg = segLayout.find(
-    s => s.sourceClipId === clipId &&
-         frameIdx >= s.startFrame &&
-         frameIdx < s.startFrame + s.frameCount
-  );
-  if (!seg) return;
+  let tlFrame;
 
-  const tlFrame = seg.timelineStart + (frameIdx - seg.startFrame);
-  playheadFrame          = tlFrame;
+  if (segId) {
+    // wan22-i2v: no source clip — locate by segId, map local time to timeline frame
+    const seg = segLayout.find(s => s.id === segId);
+    if (!seg) return;
+    const localFps = 16;
+    tlFrame = Math.min(
+      seg.timelineStart + Math.floor(currentTime * localFps),
+      seg.timelineStart + seg.frameCount - 1,
+    );
+  } else {
+    const frameIdx = Math.floor(currentTime * fps);
+    const seg = segLayout.find(
+      s => s.sourceClipId === clipId &&
+           frameIdx >= s.startFrame &&
+           frameIdx < s.startFrame + s.frameCount
+    );
+    if (!seg) return;
+    tlFrame = seg.timelineStart + (frameIdx - seg.startFrame);
+  }
+
+  playheadFrame           = tlFrame;
   window._selectedTLFrame = tlFrame;
 
   // Auto-scroll only while playing — never clobber manual scroll position
@@ -635,6 +690,11 @@ let isPanning  = false;
 canvas.addEventListener('mousemove', e => {
   if (isPanning) return;
   if (!project || !segLayout.length) { canvas.style.cursor = 'crosshair'; return; }
+  if (_wan22ChainBtn) {
+    const btn = _wan22ChainBtn;
+    const dx = e.offsetX - btn.x, dy = e.offsetY - btn.y;
+    if (dx * dx + dy * dy <= btn.r * btn.r) { canvas.style.cursor = 'pointer'; return; }
+  }
   if (isTrailArea(e.offsetX)) { canvas.style.cursor = 'default'; return; }
   const rh     = rowH();
   const rowIdx = Math.floor(e.offsetY / rh);
@@ -678,6 +738,16 @@ canvas.addEventListener('click', e => {
   if (panMoved) return;
   if (!project || !segLayout.length) return;
   hideContextMenu();
+
+  // wan22 chain-next button
+  if (_wan22ChainBtn) {
+    const btn = _wan22ChainBtn;
+    const dx = e.offsetX - btn.x, dy = e.offsetY - btn.y;
+    if (dx * dx + dy * dy <= btn.r * btn.r) {
+      document.dispatchEvent(new CustomEvent('segment:chain', { detail: { fromSegId: btn.segId } }));
+      return;
+    }
+  }
 
   const rh     = rowH();
   const rowIdx = Math.floor(e.offsetY / rh);
@@ -803,6 +873,14 @@ canvas.addEventListener('dragover', e => {
     return;
   }
 
+  // In video-gen mode, allow images on the trail to create new segments
+  if (isImage && isTrailArea(e.offsetX) && project?.mode === 'video-generation') {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dragOverTrail) { dragOverTrail = true; draw(); }
+    return;
+  }
+
   if (!isRefsRow(e.offsetY) || !isImage) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
@@ -841,11 +919,22 @@ canvas.addEventListener('drop', e => {
     return;
   }
 
+  // Image dropped on trail in video-gen mode → create new wan22 segment
+  if (!isVideo && wasTrail && project?.mode === 'video-generation') {
+    document.dispatchEvent(new CustomEvent('segment:createwan22', { detail: { filename } }));
+    return;
+  }
+
   // Image dropped on a Refs-row segment
   if (!isVideo && isRefsRow(e.offsetY)) {
     const seg = segAtX(e.offsetX);
     if (!seg) return;
-    document.dispatchEvent(new CustomEvent('segment:setref', { detail: { segId: seg.id, filename } }));
+    // In video-gen mode, dropping on a wan22 segment's refs row sets firstFrameImage
+    if (seg.segType === 'wan22-i2v') {
+      document.dispatchEvent(new CustomEvent('segment:setfirstframe', { detail: { segId: seg.id, filename } }));
+    } else {
+      document.dispatchEvent(new CustomEvent('segment:setref', { detail: { segId: seg.id, filename } }));
+    }
   }
 });
 
@@ -936,15 +1025,37 @@ async function fetchThumbRange(clipId, startFrame, endFrame) {
 export function getFrameInfo(tlFrame) {
   const seg = segLayout.find(s => tlFrame >= s.timelineStart && tlFrame < s.timelineStart + s.frameCount);
   if (!seg) return null;
+
+  // Compute player-aligned global time (mirrors playerBuildPlaylist accumulation)
+  let timeSec = 0;
+  for (const s of segLayout) {
+    if (s.id === seg.id) break;
+    if (s.segType === 'wan22-i2v') {
+      if (s.generatedVideo) timeSec += s.durationSec ?? 3;
+    } else {
+      const clip = project?.sourceClips?.find(c => c.id === s.sourceClipId);
+      if (clip) timeSec += s.frameCount / clip.fps;
+    }
+  }
+  if (seg.segType === 'wan22-i2v') {
+    timeSec += (tlFrame - seg.timelineStart) / 16;
+  } else {
+    const clip = project?.sourceClips?.find(c => c.id === seg.sourceClipId);
+    if (clip) timeSec += (tlFrame - seg.timelineStart) / clip.fps;
+  }
+
   return {
-    segId:      seg.id,
-    clipId:     seg.sourceClipId,
-    clipFrame:  seg.startFrame + (tlFrame - seg.timelineStart),
+    segId:     seg.id,
+    segType:   seg.segType,
+    clipId:    seg.sourceClipId,
+    clipFrame: seg.startFrame + (tlFrame - seg.timelineStart),
+    timeSec,
   };
 }
 
 // ── Ruler drag (sets cursor position) ─────────────────────────
-let isCursorDrag = false;
+let isCursorDrag  = false;
+let _rulerDragFrame = null; // isolated from window._selectedTLFrame to avoid RAF race
 
 function cursorFrameFromRulerX(offsetX) {
   return Math.max(0, Math.min(totalTLFrames - 1, Math.floor((offsetX + scrollX) / ppf())));
@@ -953,6 +1064,7 @@ function cursorFrameFromRulerX(offsetX) {
 function applyCursorDrag(offsetX) {
   if (!project || !segLayout.length) return;
   const tlFrame = cursorFrameFromRulerX(offsetX);
+  _rulerDragFrame         = tlFrame;
   window._selectedTLFrame = tlFrame;
   draw(); // also calls drawRuler
 }
@@ -973,13 +1085,15 @@ window.addEventListener('mousemove', e => {
 window.addEventListener('mouseup', e => {
   if (!isCursorDrag) return;
   isCursorDrag = false;
-  // Fire frame:select so the right panel updates
-  const tlFrame = window._selectedTLFrame;
+  // Use _rulerDragFrame — NOT window._selectedTLFrame, which player:timeupdate
+  // overwrites on every RAF tick while playing, clobbering the clicked position.
+  const tlFrame = _rulerDragFrame;
+  _rulerDragFrame = null;
   if (tlFrame == null) return;
   const info = getFrameInfo(tlFrame);
   if (!info) return;
   document.dispatchEvent(new CustomEvent('frame:select', {
-    detail: { clipId: info.clipId, frameIndex: info.clipFrame },
+    detail: { clipId: info.clipId, frameIndex: info.clipFrame, segId: info.segId, segType: info.segType, timeSec: info.timeSec },
   }));
 });
 

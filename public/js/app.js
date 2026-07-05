@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { timelineSetProject, timelineSetJobs, timelineClearSelection, timelineRedraw, timelinePatchSegment, getFrameInfo } from './timeline.js';
+import { timelineSetProject, timelineSetJobs, timelineClearSelection, timelineRedraw, timelinePatchSegment, timelineSelectSegment, getFrameInfo } from './timeline.js';
 import { playerBuildPlaylist, playerSeek, playerToggleGenSeg } from './player.js';
 
 // Per-segment overlay visibility — read by timeline.js draw to dim hidden segments
@@ -93,7 +93,7 @@ function applyProject() {
   renderAssetList();
   timelineSetProject(p);
   updateGenerateButton();
-  if (p.sourceClips.length > 0) {
+  if (p.sourceClips.length > 0 || p.mode === 'video-generation') {
     playerBuildPlaylist(p.segments, p.id, p.sourceClips);
     document.getElementById('btn-compare').disabled = false;
   }
@@ -259,13 +259,36 @@ async function renderProjectGrid() {
   });
 }
 
-// New project from switcher
-document.getElementById('btn-new-project').addEventListener('click', async e => {
+// New project from switcher — show project type modal
+document.getElementById('btn-new-project').addEventListener('click', e => {
   e.stopPropagation();
-  const res = await fetch('/api/project', { method: 'POST' });
-  const p   = await res.json();
-  localStorage.setItem('motionStudioProjectId', p.id);
-  location.href = `/projects/${p.id}`;
+  closeSwitcher();
+  document.getElementById('new-project-modal').hidden = false;
+});
+
+document.getElementById('btn-new-proj-cancel').addEventListener('click', () => {
+  document.getElementById('new-project-modal').hidden = true;
+});
+
+document.getElementById('new-project-modal').addEventListener('click', e => {
+  if (e.target === e.currentTarget) e.currentTarget.hidden = true;
+});
+
+document.querySelectorAll('.new-proj-card').forEach(card => {
+  card.addEventListener('click', async () => {
+    document.getElementById('new-project-modal').hidden = true;
+    const mode = card.dataset.mode;
+    const res  = await fetch('/api/project', { method: 'POST' });
+    const p    = await res.json();
+    // Set mode immediately via PATCH
+    await fetch(`/api/project/${p.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    localStorage.setItem('motionStudioProjectId', p.id);
+    location.href = `/projects/${p.id}`;
+  });
 });
 
 // Duplicate current project
@@ -292,6 +315,8 @@ function _exportFilename(job) {
     return `${base}_seg${n}_2xfps.mp4`;
   }
   if (t === 'rife-2x') return `${base}_2xfps.mp4`;
+  // The 2x-fps output is now carried by the auto-render job itself.
+  if (t === 'auto-render' && job.params?.rifeMultiplier > 0) return `${base}_2xfps.mp4`;
   return `${base}.mp4`;
 }
 
@@ -443,10 +468,13 @@ function makeGenAssetItem(asset, label, isActive, projectId) {
   return el;
 }
 
+let _assetPanelFilename = null;
+
 function showAssetInPanel(name, src, itemEl) {
   // Deselect all
   document.querySelectorAll('.asset-item.active').forEach(e => e.classList.remove('active'));
   itemEl?.classList.add('active');
+  _assetPanelFilename = name;
 
   _clearElapsedTimer();
   // Hide all other panels, show asset props
@@ -455,6 +483,7 @@ function showAssetInPanel(name, src, itemEl) {
   document.getElementById('frame-props-content').hidden = true;
   document.getElementById('seg-props').hidden           = true;
   document.getElementById('asset-props').hidden         = false;
+  document.getElementById('btn-start-segment').hidden   = state.project?.mode !== 'video-generation';
   _setPanelDetail(name);
 
   const img = document.getElementById('asset-props-img');
@@ -466,6 +495,23 @@ function showAssetInPanel(name, src, itemEl) {
     `;
   };
 }
+
+document.getElementById('btn-start-segment').addEventListener('click', async () => {
+  const p = state.project;
+  if (!p || !_assetPanelFilename) return;
+  const res = await fetch(`/api/project/${p.id}/wan22-segments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ firstFrameImage: _assetPanelFilename, durationSec: 3 }),
+  });
+  if (!res.ok) return;
+  const { project } = await res.json();
+  state.project = project;
+  timelineSetProject(project);
+  const newSeg = project.segments[project.segments.length - 1];
+  if (newSeg) timelineSelectSegment(newSeg.id);
+  updateGenerateButton();
+});
 
 // ── Upload ─────────────────────────────────────────────────────
 const importZone = document.getElementById('import-zone');
@@ -499,16 +545,25 @@ async function uploadFiles(files) {
 function updateGenerateButton() {
   const p   = state.project;
   const btn = document.getElementById('btn-generate');
-  const n   = p?.segments.filter(s => s.selected).length ?? 0;
+  const n   = p?.segments.filter(s => s.selected !== false).length ?? 0;
   btn.textContent = `Generate ${n} →`;
   btn.disabled    = n === 0;
 }
 
-document.getElementById('btn-generate').addEventListener('click', () => {
+document.getElementById('btn-generate').addEventListener('click', async () => {
   const p = state.project;
   if (!p) return;
-  const n = p.segments.filter(s => s.selected).length;
+  const n = p.segments.filter(s => s.selected !== false).length;
   if (n === 0) return;
+
+  const isVideoGen = p.mode === 'video-generation';
+
+  // Show/hide fields that don't apply to video-gen
+  document.getElementById('gen-modal-mode-row').hidden       = isVideoGen;
+  document.getElementById('gen-modal-prompt-row').hidden     = isVideoGen;
+  document.getElementById('gen-modal-resolution-row').hidden = isVideoGen;
+  const genAudioRow = document.getElementById('gen-modal-pp-audio-row');
+  if (genAudioRow) genAudioRow.hidden = isVideoGen;
 
   // Pre-fill modal from current project state
   document.getElementById('gen-modal-name').value   = p.name || 'untitled';
@@ -518,8 +573,106 @@ document.getElementById('btn-generate').addEventListener('click', () => {
   document.getElementById('gen-modal-retry').checked = p.retryOnFailure ?? true;
   document.getElementById('gen-modal-count').textContent = n;
   document.getElementById('generate-modal').hidden  = false;
-  document.getElementById('gen-modal-prompt').focus();
+  if (!isVideoGen) document.getElementById('gen-modal-prompt').focus();
 });
+
+// ── Shared post-processing options (Upscale + Frame Interpolation) ──
+// Reusable across the Generate (auto-render) modal and the Render/Export modal.
+// Each instance is namespaced by `prefix` so IDs stay unique.
+// SeedVR 1440p is disabled for now (~13 min per 49-frame pass — too slow to be worth it).
+// Backend plumbing stays wired; flip this to true to re-enable the option.
+const SEEDVR_ENABLED = false;
+function ppOptionsHTML(prefix, { audio = true, fade = true } = {}) {
+  const row = 'flex-direction:row;align-items:center;gap:8px;display:flex';
+  const lbl = 'margin:0;cursor:pointer;font-size:12px;color:var(--sl-color-neutral-600)';
+  const pill = 'display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;color:var(--sl-color-neutral-600)';
+  return `
+    ${audio ? `<div style="${row}" id="${prefix}-pp-audio-row">
+      <input type="checkbox" id="${prefix}-pp-audio" checked>
+      <label for="${prefix}-pp-audio" style="${lbl}">Include audio from source video</label>
+    </div>` : ''}
+    <div style="display:flex;flex-direction:column;gap:5px">
+      <div style="${row}">
+        <input type="checkbox" id="${prefix}-pp-upscale">
+        <label for="${prefix}-pp-upscale" style="${lbl}">Upscale Video</label>
+      </div>
+      <div id="${prefix}-pp-upscale-opts" style="display:none;flex-direction:row;gap:12px;padding-left:20px">
+        <label style="${pill}"><input type="radio" name="${prefix}-pp-upscale-mode" value="esrgan" checked> ESRGAN 2x</label>
+        ${SEEDVR_ENABLED
+          ? `<label style="${pill}"><input type="radio" name="${prefix}-pp-upscale-mode" value="seedvr"> SeedVR 1440p</label>`
+          : `<label style="${pill};opacity:0.45;cursor:not-allowed" title="Disabled — too slow (~13 min per 49-frame pass)"><input type="radio" name="${prefix}-pp-upscale-mode" value="seedvr" disabled> SeedVR 1440p (disabled)</label>`}
+      </div>
+      <div id="${prefix}-pp-seedvr-note" style="display:none;margin-left:20px;padding:6px 8px;font-size:11px;line-height:1.4;color:#8a6d00;background:#fff8e1;border:1px solid #ffe08a;border-radius:4px">
+        Selecting 1440p upscale can possibly introduce face drifts. It also needs smaller segments so your video generations will be further segmented as necessary.
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:5px">
+      <div style="${row}">
+        <input type="checkbox" id="${prefix}-pp-rife" checked>
+        <label for="${prefix}-pp-rife" style="${lbl}">Frame Interpolation</label>
+      </div>
+      <div id="${prefix}-pp-rife-opts" style="display:flex;flex-direction:row;gap:12px;padding-left:20px">
+        <label style="${pill}"><input type="radio" name="${prefix}-pp-rife-mult" value="2" checked> 2x</label>
+        <label style="${pill}"><input type="radio" name="${prefix}-pp-rife-mult" value="4"> 4x</label>
+      </div>
+    </div>
+    ${fade ? `<div style="${row}">
+      <input type="checkbox" id="${prefix}-pp-fade">
+      <label for="${prefix}-pp-fade" style="${lbl}">Fade transition between segments</label>
+    </div>` : ''}
+  `;
+}
+
+// Keeps the radio sub-option rows visible only when their parent checkbox is on,
+// and shows the SeedVR caveat note only when 1440p is the chosen upscaler.
+function syncPPOptions(prefix) {
+  const up = document.getElementById(`${prefix}-pp-upscale`);
+  const upOpts = document.getElementById(`${prefix}-pp-upscale-opts`);
+  if (up && upOpts) upOpts.style.display = up.checked ? 'flex' : 'none';
+  const rife = document.getElementById(`${prefix}-pp-rife`);
+  const rifeOpts = document.getElementById(`${prefix}-pp-rife-opts`);
+  if (rife && rifeOpts) rifeOpts.style.display = rife.checked ? 'flex' : 'none';
+  const note = document.getElementById(`${prefix}-pp-seedvr-note`);
+  if (note) {
+    const seedvr = document.querySelector(`input[name="${prefix}-pp-upscale-mode"]:checked`)?.value === 'seedvr';
+    note.style.display = (up?.checked && seedvr) ? 'block' : 'none';
+  }
+}
+
+function mountPPOptions(mountId, prefix, opts) {
+  const mount = document.getElementById(mountId);
+  if (!mount) return;
+  mount.innerHTML = ppOptionsHTML(prefix, opts);
+  document.getElementById(`${prefix}-pp-upscale`)?.addEventListener('change', () => syncPPOptions(prefix));
+  document.getElementById(`${prefix}-pp-rife`)?.addEventListener('change', () => syncPPOptions(prefix));
+  mount.querySelectorAll(`input[name="${prefix}-pp-upscale-mode"]`).forEach(r => r.addEventListener('change', () => syncPPOptions(prefix)));
+  syncPPOptions(prefix);
+}
+
+// Returns { includeAudio, fadeTransition, upscaleMode, use2xUpscale, rifeMultiplier }.
+// upscaleMode ∈ 'none' | 'esrgan' | 'seedvr'; use2xUpscale kept for backend back-compat.
+function readPPOptions(prefix) {
+  const upscaleOn = document.getElementById(`${prefix}-pp-upscale`)?.checked ?? false;
+  const upscaleMode = upscaleOn
+    ? (document.querySelector(`input[name="${prefix}-pp-upscale-mode"]:checked`)?.value ?? 'esrgan')
+    : 'none';
+  const rifeOn = document.getElementById(`${prefix}-pp-rife`)?.checked ?? false;
+  const rifeMultiplier = rifeOn
+    ? parseInt(document.querySelector(`input[name="${prefix}-pp-rife-mult"]:checked`)?.value ?? '2', 10)
+    : 0;
+  return {
+    includeAudio:   document.getElementById(`${prefix}-pp-audio`)?.checked ?? false,
+    fadeTransition: document.getElementById(`${prefix}-pp-fade`)?.checked ?? false,
+    upscaleMode,
+    use2xUpscale:   upscaleMode === 'esrgan',
+    rifeMultiplier,
+  };
+}
+
+// Mount both instances on load. Fade is irrelevant per-segment during generate,
+// but harmless; keep it for parity so the two share one template.
+mountPPOptions('gen-modal-pp', 'gen-modal', { audio: true, fade: true });
+mountPPOptions('export-pp', 'export', { audio: true, fade: true });
 
 document.getElementById('gen-modal-auto-render')?.addEventListener('change', e => {
   const opts = document.getElementById('gen-modal-render-opts');
@@ -538,31 +691,60 @@ document.getElementById('generate-modal').addEventListener('click', e => {
 document.getElementById('btn-gen-modal-confirm').addEventListener('click', async () => {
   const p = state.project;
   if (!p) return;
+
+  const name            = document.getElementById('gen-modal-name').value.trim() || 'untitled';
+  const retryOnFail        = document.getElementById('gen-modal-retry').checked;
+  const autoRenderOnFinish = document.getElementById('gen-modal-auto-render').checked;
+  const pp = readPPOptions('gen-modal');
+  const { upscaleMode, use2xUpscale, rifeMultiplier, fadeTransition } = pp;
+
+  document.getElementById('generate-modal').hidden = true;
+
+  // Save project name if changed
+  if (name !== (p.name || 'untitled')) {
+    const pr = await fetch(`/api/project/${p.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (pr.ok) { const { project } = await pr.json(); state.project = project; }
+  }
+
+  // ── Video Generation path ──────────────────────────────────────
+  if (p.mode === 'video-generation') {
+    await _wan22Save();
+    try {
+      const res = await fetch(`/api/project/${p.id}/wan22-generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryOnFailure: retryOnFail, autoRenderOnFinish, upscaleMode, use2xUpscale, rifeMultiplier, fadeTransition }),
+      });
+      const data = await res.json();
+      if (!res.ok) { alert(data.error || 'Generation failed'); return; }
+      data.jobs.forEach(watchJob);
+      showProjJobsDefault();
+      renderWan22SegList();
+      _forceReconnectStream();
+    } catch (e) { console.error('wan22-generate error:', e); }
+    return;
+  }
+
+  // ── Subject Replacement / Motion Capture path ──────────────────
   const clipId = p.segments[0]?.sourceClipId;
   const clip = p.sourceClips.find(c => c.id === clipId) ?? p.sourceClips[0];
   if (!clip) return;
 
-  const name       = document.getElementById('gen-modal-name').value.trim() || 'untitled';
   const mode       = document.getElementById('gen-modal-mode').value;
   const prompt     = document.getElementById('gen-modal-prompt').value.trim();
-  const resolution        = document.getElementById('gen-modal-resolution').value;
-  const retryOnFail       = document.getElementById('gen-modal-retry').checked;
-  const autoRenderOnFinish = document.getElementById('gen-modal-auto-render').checked;
-  const includeAudio      = document.getElementById('gen-modal-audio').checked;
-  const use2xUpscale      = document.getElementById('gen-modal-upscale').checked;
-  const use2xFps          = document.getElementById('gen-modal-rife').checked;
+  const resolution = document.getElementById('gen-modal-resolution').value;
+  const includeAudio = pp.includeAudio;
 
-  document.getElementById('generate-modal').hidden = true;
-
-  // Save project name/mode if changed
-  const updates = {};
-  if (name !== (p.name || 'untitled'))            updates.name = name;
-  if (mode !== (p.mode || 'subject-replacement')) updates.mode = mode;
-  if (Object.keys(updates).length > 0) {
+  // Save mode if changed
+  if (mode !== (p.mode || 'subject-replacement')) {
     const pr = await fetch(`/api/project/${p.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updates),
+      body: JSON.stringify({ mode }),
     });
     if (pr.ok) { const { project } = await pr.json(); state.project = project; applyProject(); }
   }
@@ -584,8 +766,9 @@ document.getElementById('btn-gen-modal-confirm').addEventListener('click', async
         retryOnFailure: retryOnFail,
         autoRenderOnFinish,
         includeAudio,
+        upscaleMode,
         use2xUpscale,
-        use2xFps,
+        rifeMultiplier,
         segIds: p.segments.filter(s => s.selected).map(s => s.id),
       }),
     });
@@ -593,9 +776,7 @@ document.getElementById('btn-gen-modal-confirm').addEventListener('click', async
     if (!res.ok) { alert(data.error || 'Failed to queue generation'); return; }
     [...data.jobs].reverse().forEach(watchJob);
     renderProjJobsDefault();
-    // Force-reconnect SSE so it dumps current job states (may have already transitioned from pending)
     _forceReconnectStream();
-    // Single status check after a few seconds — show if jobs moved to running/waiting
     const _checkId = p.id;
     setTimeout(() => { if (state.project?.id === _checkId) _fetchProjJobsHistory(_checkId); }, 3500);
   } catch (e) {
@@ -741,6 +922,7 @@ function renderJob(job) {
   const isRife2x       = job.params?.jobType === 'rife-2x';
   const isRifeSegment  = job.params?.jobType === 'rife-segment';
   const isEsrgan       = job.params?.jobType === 'esrgan-2x';
+  const isSeedvr       = job.params?.jobType === 'seedvr-1440';
   const isAutoRender   = job.params?.jobType === 'auto-render';
   const jobLabel = isRife2x
     ? '2x FPS'
@@ -750,6 +932,8 @@ function renderJob(job) {
     ? 'Auto Render'
     : isEsrgan
     ? `Seg ${(job.params?.segmentIndex ?? 0) + 1} 2x`
+    : isSeedvr
+    ? `Seg ${(job.params?.segmentIndex ?? 0) + 1} 1440p`
     : isQwen
     ? `Frame ${job.params?.frameIndex ?? '?'}${job.params?.nsfw ? ' (NSFW)' : ''}`
     : `Seg ${(job.params?.segmentIndex ?? 0) + 1}`;
@@ -919,13 +1103,17 @@ document.getElementById('job-props').addEventListener('click', async e => {
   }
 });
 
-function onRife2xDone(job) {
+// Fires when a final render completes. The 2x-fps output now comes from the
+// auto-render job itself (per-segment RIFE then concat) rather than a separate
+// rife-2x job, so both job types route here.
+function onRenderComplete(job) {
   const output    = job.result?.outputPath;
   const projectId = job.params?.projectId;
   if (!output || !projectId) return;
   const outputFile = output.split('/').pop();
   const path = `/media/${projectId}/generated/${encodeURIComponent(outputFile)}`;
-  showToast('2x FPS render complete', 'success', 8000);
+  const is2xFps = job.params?.jobType === 'rife-2x' || job.params?.rifeMultiplier > 0;
+  showToast(is2xFps ? '2x FPS render complete' : 'Render complete', 'success', 8000);
   const p = state.project;
   if (p?.id === projectId) {
     _mobShowRenderHero(path, p.name);
@@ -933,10 +1121,29 @@ function onRife2xDone(job) {
 }
 
 async function onJobDone(job) {
-  if (job.params?.jobType === 'rife-2x') {
-    onRife2xDone(job);
+  const t = job.params?.jobType;
+  if (t === 'rife-2x' || t === 'auto-render') {
+    onRenderComplete(job);
     return;
   }
+
+  if (job.params?.jobType === 'wan22-i2v') {
+    const p = state.project;
+    if (!p || p.id !== job.params?.projectId) return;
+    const proj = await fetch(`/api/project/${p.id}`).then(r => r.json());
+    state.project = proj;
+    timelineSetProject(proj);
+    renderWan22SegList();
+    // If the editor is open for this segment, show the video inline
+    if (_wan22EditingSegId === job.params?.segId) {
+      const seg = proj.segments.find(s => s.id === job.params.segId);
+      if (seg) _showWan22Editor(seg);
+    }
+    const segNum = (job.params?.segmentIndex ?? 0) + 1;
+    showToast(`Segment ${segNum} generation complete`, 'success');
+    return;
+  }
+
   const segId     = job.params?.segId;
   const output    = job.result?.outputPath;
   const projectId = job.params?.projectId;
@@ -975,7 +1182,7 @@ async function onJobDone(job) {
   state.project = project;
   timelineSetProject(project);
   renderAssetList();
-  if (p.sourceClips.length > 0) playerBuildPlaylist(project.segments, project.id, project.sourceClips);
+  if (p.sourceClips.length > 0 || p.mode === 'video-generation') playerBuildPlaylist(project.segments, project.id, project.sourceClips);
   updateExportButton();
   mobApply();
   const segNum = (job.params?.segmentIndex ?? 0) + 1;
@@ -991,18 +1198,18 @@ async function onJobDone(job) {
   );
   if (allDone && !stillRunning) {
     showToast('All segments done — auto-rendering…', 'info', 5000);
-    const includeAudio = document.getElementById('export-audio-check')?.checked ?? true;
-    const use2xFps     = document.getElementById('export-2xfps-check')?.checked ?? true;
+    const { includeAudio, upscaleMode, rifeMultiplier } = readPPOptions('export');
     try {
       const r    = await fetch(`/api/project/${project.id}/export`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ includeAudio, use2xFps }),
+        body:    JSON.stringify({ includeAudio, upscaleMode, rifeMultiplier }),
       });
       const data = await r.json();
       if (!r.ok) { showToast(data.error || 'Auto-render failed', 'error'); return; }
-      if (data.rife2xPending) {
-        watchJob(data.job);
+      if (data.pending || data.rife2xPending) {
+        const jobs = data.jobs ?? [data.job];
+        jobs.forEach(watchJob);
       } else {
         _mobShowRenderHero(data.path, project.name);
       }
@@ -1176,16 +1383,308 @@ function showProjJobsDefault() {
   document.getElementById('frame-props-content').hidden = true;
   document.getElementById('frame-props-empty').hidden   = true;
   document.getElementById('seg-props').hidden           = true;
+  document.getElementById('wan22-seg-editor').hidden    = true;
   document.getElementById('proj-jobs-panel').hidden     = false;
-  document.getElementById('right-panel-title').textContent = 'Properties';
+  const isVideoGen = state.project?.mode === 'video-generation';
+  document.getElementById('right-panel-title').textContent = isVideoGen ? 'Project Generations' : 'Properties';
   document.getElementById('right-panel-header').classList.remove('detail-mode');
   document.getElementById('panel-back-btn').hidden = true;
   document.querySelectorAll('.asset-item.active, .job-card.active, .proj-job-item.active')
     .forEach(el => el.classList.remove('active'));
   _clearElapsedTimer();
+  _wan22EditingSegId = null;
 }
 
 document.getElementById('panel-back-btn')?.addEventListener('click', showProjJobsDefault);
+
+// ── Wan 2.2 segment editor ─────────────────────────────────────
+let _wan22EditingSegId = null;
+let _wan22SaveTimer    = null;
+
+function _showWan22Editor(seg) {
+  const p = state.project;
+  if (!p) return;
+  _wan22EditingSegId = seg.id;
+
+  document.getElementById('job-props').hidden           = true;
+  document.getElementById('asset-props').hidden         = true;
+  document.getElementById('frame-props-empty').hidden   = true;
+  document.getElementById('frame-props-content').hidden = true;
+  document.getElementById('seg-props').hidden           = true;
+  document.getElementById('wan22-seg-editor').hidden    = false;
+  const segIdx = p.segments.indexOf(seg) + 1;
+  _setPanelDetail(`Segment ${segIdx}`);
+
+  const dropZone = document.getElementById('wan22-first-frame-drop');
+  const video    = document.getElementById('wan22-preview-video');
+
+  if (seg.generatedVideo) {
+    // Show generated video, hide drop zone
+    dropZone.hidden = true;
+    video.src       = `/media/${p.id}/generated/${encodeURIComponent(seg.generatedVideo)}`;
+    video.hidden    = false;
+  } else {
+    // Show first-frame drop zone, hide video
+    dropZone.hidden = false;
+    video.hidden    = true;
+    video.src       = '';
+    const firstFrameLabel = document.getElementById('wan22-first-frame-label');
+    firstFrameLabel.textContent = seg.firstFrameImage ? seg.firstFrameImage : 'Drop image';
+    if (seg.firstFrameImage) {
+      const src = `/media/${p.id}/uploads/${encodeURIComponent(seg.firstFrameImage)}`;
+      dropZone.style.backgroundImage = `url(${src})`;
+    } else {
+      dropZone.style.backgroundImage = '';
+    }
+  }
+
+  // Prompt + duration
+  document.getElementById('wan22-prompt-input').value   = seg.prompt || '';
+  document.getElementById('wan22-duration-input').value = seg.durationSec ?? 3;
+
+  // Generate checkbox + label
+  const frames = Math.floor((seg.durationSec ?? 3) * 16 + 1);
+  document.getElementById('wan22-seg-selected').checked       = seg.selected !== false;
+  document.getElementById('wan22-seg-check-label').textContent = `Segment ${segIdx} · 16fps · ${frames} frames`;
+}
+
+function _wan22ScheduleSave() {
+  clearTimeout(_wan22SaveTimer);
+  _wan22SaveTimer = setTimeout(_wan22Save, 400);
+}
+
+async function _wan22Save() {
+  const p = state.project;
+  if (!p || !_wan22EditingSegId) return;
+  const seg = p.segments.find(s => s.id === _wan22EditingSegId);
+  if (!seg) return;
+
+  const prompt      = document.getElementById('wan22-prompt-input').value;
+  const durationSec = Math.max(1, parseFloat(document.getElementById('wan22-duration-input').value) || 3);
+  const selected    = document.getElementById('wan22-seg-selected').checked;
+
+  seg.prompt      = prompt;
+  seg.durationSec = durationSec;
+  seg.selected    = selected;
+
+  const segIdx = p.segments.indexOf(seg) + 1;
+  const frames = Math.floor(durationSec * 16 + 1);
+  document.getElementById('wan22-seg-check-label').textContent = `Segment ${segIdx} · 16fps · ${frames} frames`;
+
+  timelineSetProject(p); // rebuild layout since frameCount may have changed
+  updateGenerateButton();
+
+  await fetch(`/api/project/${p.id}/segments/${seg.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, durationSec, selected }),
+  }).catch(() => {});
+}
+
+// Wire up wan22 editor inputs
+document.getElementById('wan22-prompt-input')?.addEventListener('input', _wan22ScheduleSave);
+document.getElementById('wan22-duration-input')?.addEventListener('input', _wan22ScheduleSave);
+document.getElementById('wan22-seg-selected')?.addEventListener('change', () => {
+  clearTimeout(_wan22SaveTimer);
+  _wan22Save();
+});
+
+// First frame drop zone
+const _wan22DropZone = document.getElementById('wan22-first-frame-drop');
+_wan22DropZone?.addEventListener('dragover', e => {
+  if (e.dataTransfer.types.includes('application/x-ms-asset-image') ||
+      e.dataTransfer.types.includes('text/plain')) {
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    _wan22DropZone.classList.add('drop-active');
+  }
+});
+_wan22DropZone?.addEventListener('dragleave', () => _wan22DropZone.classList.remove('drop-active'));
+_wan22DropZone?.addEventListener('drop', async e => {
+  e.preventDefault();
+  _wan22DropZone.classList.remove('drop-active');
+  const filename = e.dataTransfer.getData('text/plain');
+  if (!filename || !_wan22EditingSegId) return;
+  const p   = state.project;
+  const seg = p?.segments.find(s => s.id === _wan22EditingSegId);
+  if (!seg) return;
+  await _setWan22FirstFrame(seg.id, filename);
+});
+
+async function _setWan22FirstFrame(segId, filename) {
+  const p = state.project;
+  if (!p) return;
+  const res = await fetch(`/api/project/${p.id}/segments/${segId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ firstFrameImage: filename }),
+  });
+  if (!res.ok) return;
+  const { project } = await res.json();
+  state.project = project;
+  const seg = project.segments.find(s => s.id === segId);
+  if (seg && _wan22EditingSegId === segId) _showWan22Editor(seg);
+  timelineSetProject(project);
+  renderWan22SegList();
+}
+
+// Generate this single wan22 segment
+document.getElementById('btn-wan22-generate-seg')?.addEventListener('click', async () => {
+  const p = state.project;
+  if (!p || !_wan22EditingSegId) return;
+  await _wan22Save(); // flush pending edits first
+  const res  = await fetch(`/api/project/${p.id}/wan22-generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ segIds: [_wan22EditingSegId] }),
+  });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'Generation failed'); return; }
+  data.jobs.forEach(watchJob);
+  renderWan22SegList();
+  _forceReconnectStream();
+});
+
+
+// Listen for segment:createwan22 (image dropped on trail in video-gen mode)
+document.addEventListener('segment:createwan22', async e => {
+  const p = state.project;
+  if (!p) return;
+  const { filename } = e.detail;
+  const res  = await fetch(`/api/project/${p.id}/wan22-segments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ firstFrameImage: filename, durationSec: 3 }),
+  });
+  if (!res.ok) return;
+  const { project } = await res.json();
+  state.project = project;
+  timelineSetProject(project);
+  // Select + open the new segment
+  const newSeg = project.segments[project.segments.length - 1];
+  if (newSeg) {
+    timelineSelectSegment(newSeg.id); // dispatches segment:select → _showWan22Editor
+  }
+  updateGenerateButton();
+});
+
+// Listen for segment:chain (+ button on timeline — chain new segment from last frame of previous)
+document.addEventListener('segment:chain', async e => {
+  const p = state.project;
+  if (!p) return;
+  const { fromSegId } = e.detail;
+  const res = await fetch(`/api/project/${p.id}/wan22-chain`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fromSegId }),
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Failed to add segment', 'error'); return; }
+  state.project = data.project;
+  timelineSetProject(data.project);
+  renderWan22SegList();
+  timelineSelectSegment(data.segment.id);
+  updateGenerateButton();
+});
+
+// Listen for segment:setfirstframe (image dropped on wan22 refs row in timeline)
+document.addEventListener('segment:setfirstframe', e => _setWan22FirstFrame(e.detail.segId, e.detail.filename));
+
+// ── Wan 2.2 segment list renderer ─────────────────────────────
+function renderWan22SegList() {
+  const p     = state.project;
+  const listEl = document.getElementById('proj-jobs-list');
+  if (!listEl || !p) return;
+
+  document.getElementById('proj-jobs-actions').hidden = true;
+
+  if (!p.segments.length) {
+    listEl.innerHTML = '';
+    return;
+  }
+
+  // Build merged job map for status lookup
+  const histMap = _projJobsHistory.get(p.id) ?? new Map();
+  const merged  = new Map(histMap);
+  for (const [id, job] of _jobs) if (job.params?.projectId === p.id) merged.set(id, job);
+  const jobsBySegId = new Map([...merged.values()].map(j => [j.params?.segId, j]));
+
+  listEl.innerHTML = '';
+  p.segments.forEach((seg, idx) => {
+    const job    = jobsBySegId.get(seg.id);
+    const status = seg.generatedVideo ? 'done'
+      : job?.status === 'running'  ? 'running'
+      : job?.status === 'waiting'  ? 'waiting'
+      : job?.status === 'pending'  ? 'pending'
+      : job?.status === 'failed'   ? 'failed'
+      : 'awaiting';
+
+    const badgeClass = `wan22-badge-${status}`;
+    const badgeText  = status === 'awaiting' ? 'Awaiting Generation'
+      : status.charAt(0).toUpperCase() + status.slice(1);
+
+    const pid    = p.id;
+    const file   = seg.generatedVideo;
+    const dlHtml = status === 'done' && file
+      ? `<a class="wan22-seg-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(file)}" onclick="event.stopPropagation()">↓</a>`
+      : '';
+
+    const thumbHtml = seg.firstFrameImage
+      ? `<img class="wan22-seg-thumb" src="/media/${pid}/uploads/${encodeURIComponent(seg.firstFrameImage)}" alt="">`
+      : `<div class="wan22-seg-thumb-placeholder">🖼</div>`;
+
+    const dur = seg.durationSec ?? 3;
+
+    const item = document.createElement('div');
+    item.className = 'wan22-seg-item' + (_wan22EditingSegId === seg.id ? ' active' : '');
+    item.innerHTML = `
+      ${thumbHtml}
+      <div class="wan22-seg-info">
+        <div class="wan22-seg-name">Segment ${idx + 1}</div>
+        <div class="wan22-seg-meta">${dur}s · 16fps · ${Math.floor(dur * 16 + 1)} frames</div>
+      </div>
+      <span class="wan22-seg-badge ${badgeClass}">${badgeText}</span>
+      ${dlHtml}
+    `;
+    item.addEventListener('click', () => _showWan22Editor(seg));
+    listEl.appendChild(item);
+  });
+
+  // Render jobs (auto-render, rife-2x) at the bottom
+  const renderJobs = [...merged.values()]
+    .filter(j => j.params?.projectId === p.id && ['auto-render', 'rife-2x'].includes(j.params?.jobType))
+    .sort((a, b) => new Date(a.queuedAt ?? 0) - new Date(b.queuedAt ?? 0));
+
+  if (renderJobs.length) {
+    const divider = document.createElement('div');
+    divider.style.cssText = 'border-top:1px solid var(--sl-color-neutral-100);margin:6px 0 2px;padding:4px 12px;font-size:10px;font-weight:600;color:var(--sl-color-neutral-400);text-transform:uppercase;letter-spacing:.05em';
+    divider.textContent = 'Renders';
+    listEl.appendChild(divider);
+
+    renderJobs.forEach(job => {
+      const status    = job.status;
+      const label     = (job.params?.jobType === 'rife-2x' || job.params?.rifeMultiplier > 0) ? '2× FPS Render' : 'Auto Render';
+      const badgeText = status.charAt(0).toUpperCase() + status.slice(1);
+      const pid       = job.params?.projectId;
+      const outFile   = job.result?.outputPath?.split('/').pop();
+      const dlHtml    = status === 'done' && outFile
+        ? `<a class="wan22-seg-download" href="/media/${pid}/generated/${encodeURIComponent(outFile)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓</a>`
+        : '';
+
+      const row = document.createElement('div');
+      row.className = 'wan22-seg-item';
+      row.innerHTML = `
+        <div class="wan22-seg-thumb-placeholder">🎞</div>
+        <div class="wan22-seg-info">
+          <div class="wan22-seg-name">${escHtml(label)}</div>
+          <div class="wan22-seg-meta">${outFile ? escHtml(outFile) : ''}</div>
+        </div>
+        <span class="wan22-seg-badge wan22-badge-${status}">${badgeText}</span>
+        ${dlHtml}
+      `;
+      listEl.appendChild(row);
+    });
+  }
+}
 
 const _ACTIVE_STATUSES = new Set(['running', 'waiting', 'pending', 'paused']);
 
@@ -1217,6 +1716,14 @@ function renderProjJobsDefault() {
   if (!listEl || document.getElementById('proj-jobs-panel').hidden) return;
   const p = state.project;
   if (!p) { listEl.innerHTML = '<div class="proj-jobs-empty">No project loaded</div>'; return; }
+
+  if (p.mode === 'video-generation') {
+    renderWan22SegList();
+    return;
+  }
+
+  // Ensure regular action bar is visible for non-video-gen projects
+  document.getElementById('proj-jobs-actions').hidden = false;
 
   // Merge historical (fetched from server) with live SSE jobs; live wins on conflict
   const histMap  = _projJobsHistory.get(p.id) ?? new Map();
@@ -1252,7 +1759,7 @@ function renderProjJobsDefault() {
   const segJobs     = projJobs.filter(j => !_RENDER_TYPES.has(j.params?.jobType));
 
   // Within a segment: gen job first, then esrgan-2x, then rife-segment
-  const _segTypeOrder = t => t === 'esrgan-2x' ? 1 : t === 'rife-segment' ? 2 : 0;
+  const _segTypeOrder = t => (t === 'esrgan-2x' || t === 'seedvr-1440') ? 1 : t === 'rife-segment' ? 2 : 0;
   const bySegAndType  = (a, b) => {
     const sd = (a.params?.segmentIndex ?? 0) - (b.params?.segmentIndex ?? 0);
     return sd !== 0 ? sd : _segTypeOrder(a.params?.jobType) - _segTypeOrder(b.params?.jobType);
@@ -1266,6 +1773,7 @@ function renderProjJobsDefault() {
     const isRife2x     = jobType === 'rife-2x';
     const isAutoRender = jobType === 'auto-render';
     const isEsrgan     = jobType === 'esrgan-2x';
+    const isSeedvr     = jobType === 'seedvr-1440';
     const isRifeSeg    = jobType === 'rife-segment';
     const active       = job.id === activeJobId ? ' active' : '';
     let label, extra = '';
@@ -1277,7 +1785,7 @@ function renderProjJobsDefault() {
         extra = `<a class="proj-job-download" href="/media/${pid}/generated/${encodeURIComponent(file)}" download="${escHtml(_exportFilename(job))}" onclick="event.stopPropagation()">↓ Download</a>`;
       }
     } else if (isAutoRender) {
-      label = 'Auto Render';
+      label = job.params?.rifeMultiplier > 0 ? '2x FPS Render' : 'Auto Render';
       if (job.status === 'done' && job.result?.outputPath) {
         const pid  = job.params?.projectId;
         const file = job.result.outputPath.split('/').pop();
@@ -1287,7 +1795,7 @@ function renderProjJobsDefault() {
       const idx   = job.params?.segmentIndex ?? 0;
       const times = segTimes[idx];
       const range = times ? ` | ${times.start.toFixed(1)}s – ${times.end.toFixed(1)}s` : '';
-      const suffix = isEsrgan ? ' 2x' : isRifeSeg ? ' 2x FPS' : '';
+      const suffix = isEsrgan ? ' 2x' : isSeedvr ? ' 1440p' : isRifeSeg ? ' 2x FPS' : '';
       label = `Segment ${idx + 1}${suffix}${range}`;
       if (isRifeSeg && job.status === 'done' && job.result?.outputPath) {
         const pid  = job.params?.projectId;
@@ -1339,7 +1847,7 @@ function renderProjJobsDefault() {
 let _selectedSegIdForFrame = null;
 
 document.addEventListener('frame:select', async e => {
-  const { clipId, frameIndex } = e.detail;
+  const { clipId, frameIndex, segType, timeSec } = e.detail;
   state.selectedFrame = { clipId, frameIndex };
 
   document.querySelectorAll('.asset-item.active').forEach(el => el.classList.remove('active'));
@@ -1352,7 +1860,11 @@ document.addEventListener('frame:select', async e => {
 
   const p    = state.project;
   const clip = p?.sourceClips.find(c => c.id === clipId);
-  if (!clip) return;
+  if (!clip) {
+    // wan22-i2v: no source clip — seek by accumulated time if available
+    if (timeSec != null) playerSeek(timeSec);
+    return;
+  }
 
   // Populate per-segment prompt
   const seg = p?.segments.find(s =>
@@ -1364,6 +1876,9 @@ document.addEventListener('frame:select', async e => {
   const framePromptEl = document.getElementById('frame-prompt');
   if (framePromptEl) framePromptEl.value = seg?.prompt ?? '';
 
+  // Seek immediately — before the async thumbnail fetch so there's no delay
+  playerSeek(timeSec ?? frameIndex / clip.fps);
+
   const thumb = document.getElementById('frame-thumb');
   thumb.src = '';
   try {
@@ -1371,8 +1886,6 @@ document.addEventListener('frame:select', async e => {
     const { frames } = await res.json();
     if (frames.length) thumb.src = frames[0].url;
   } catch { /* leave blank */ }
-
-  playerSeek(frameIndex / clip.fps);
 });
 
 // Save per-segment prompt on blur
@@ -1601,7 +2114,7 @@ document.addEventListener('segment:togglegen', e => {
   }
   playerToggleGenSeg(segId);
   const p = state.project;
-  if (p?.sourceClips.length > 0) playerBuildPlaylist(p.segments, p.id, p.sourceClips);
+  if (p?.sourceClips.length > 0 || p?.mode === 'video-generation') playerBuildPlaylist(p.segments, p.id, p.sourceClips);
   timelineRedraw();
 });
 
@@ -1636,6 +2149,12 @@ function _showSegProps(segId) {
   if (!p) return;
   const seg = p.segments.find(s => s.id === segId);
   if (!seg) return;
+
+  // Wan 2.2 segments open the video-gen editor instead
+  if (seg.segType === 'wan22-i2v') {
+    _showWan22Editor(seg);
+    return;
+  }
 
   // Determine if this is the first segment of its clip
   const clipsSegs   = p.segments.filter(s => s.sourceClipId === seg.sourceClipId);
@@ -1862,8 +2381,15 @@ function updateExportButton() {
 }
 
 document.getElementById('btn-export')?.addEventListener('click', () => {
-  document.getElementById('export-audio-check').checked  = true;
-  document.getElementById('export-2xfps-check').checked  = true;
+  const isVideoGen = state.project?.mode === 'video-generation';
+  const audio = document.getElementById('export-pp-audio');
+  if (audio) audio.checked = !isVideoGen;
+  document.getElementById('export-pp-upscale').checked = false;
+  document.getElementById('export-pp-rife').checked    = true;
+  document.getElementById('export-pp-fade').checked    = false;
+  const audioRow = document.getElementById('export-pp-audio-row');
+  if (audioRow) audioRow.hidden = isVideoGen;
+  syncPPOptions('export');
   document.getElementById('export-modal').hidden = false;
 });
 
@@ -1881,9 +2407,7 @@ document.getElementById('btn-export-confirm')?.addEventListener('click', async (
   if (!p) return;
   const modal      = document.getElementById('export-modal');
   const confirm    = document.getElementById('btn-export-confirm');
-  const includeAudio  = document.getElementById('export-audio-check').checked;
-  const use2xUpscale  = document.getElementById('export-upscale-check')?.checked ?? true;
-  const use2xFps      = document.getElementById('export-2xfps-check').checked;
+  const { includeAudio, upscaleMode, use2xUpscale, rifeMultiplier, fadeTransition } = readPPOptions('export');
   modal.hidden = true;
   confirm.loading = true;
   confirm.disabled = true;
@@ -1891,13 +2415,15 @@ document.getElementById('btn-export-confirm')?.addEventListener('click', async (
     const res = await fetch(`/api/project/${p.id}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ includeAudio, use2xUpscale, use2xFps }),
+      body: JSON.stringify({ includeAudio, upscaleMode, use2xUpscale, rifeMultiplier, fadeTransition }),
     });
     const data = await res.json();
     if (!res.ok) { alert(data.error || 'Render failed'); return; }
-    if (data.rife2xPending) {
-      watchJob(data.job);
-      showToast('2x FPS render queued — check Project Generations for progress', 'info', 6000);
+    if (data.pending || data.rife2xPending) {
+      const jobs = data.jobs ?? [data.job];
+      jobs.forEach(watchJob);
+      renderProjJobsDefault();
+      showToast('Processing queued — check Project Generations for progress', 'info', 6000);
     } else {
       const a = document.createElement('a');
       a.href     = data.path;
@@ -2075,7 +2601,7 @@ function mobApply() {
     bodyEl.innerHTML = '<div class="mob-empty">No segments yet. Upload a source clip first.</div>';
   } else {
     const _RENDER_JOB_TYPES = new Set(['rife-2x', 'auto-render']);
-    const _segTypeOrder = t => t === 'esrgan-2x' ? 1 : t === 'rife-segment' ? 2 : 0;
+    const _segTypeOrder = t => (t === 'esrgan-2x' || t === 'seedvr-1440') ? 1 : t === 'rife-segment' ? 2 : 0;
     const renderJobs = projJobs.filter(j =>  _RENDER_JOB_TYPES.has(j.params?.jobType))
                                 .sort((a, b) => new Date(a.queuedAt ?? 0) - new Date(b.queuedAt ?? 0));
     const segJobs    = projJobs.filter(j => !_RENDER_JOB_TYPES.has(j.params?.jobType))
@@ -2089,8 +2615,9 @@ function mobApply() {
       const idx = job.params?.segmentIndex ?? 0;
       const n   = idx + 1;
       if (t === 'rife-2x')     return '2x FPS Render';
-      if (t === 'auto-render') return 'Auto Render';
+      if (t === 'auto-render') return job.params?.rifeMultiplier > 0 ? '2x FPS Render' : 'Auto Render';
       if (t === 'esrgan-2x')   return `S${n} 2x`;
+      if (t === 'seedvr-1440') return `S${n} 1440p`;
       if (t === 'rife-segment') return `S${n} 2x FPS`;
       return `S${n}`;
     };
@@ -2445,6 +2972,33 @@ document.getElementById('btn-pause-all')?.addEventListener('click', async () => 
     const { paused } = await res.json();
     _setQueuePausedUI(paused);
     showToast(paused ? 'Queue paused' : 'Queue resumed', paused ? 'info' : 'success');
+  }
+});
+
+document.getElementById('btn-cancel-project')?.addEventListener('click', () => {
+  if (!state.project) return;
+  document.getElementById('cancel-project-modal').hidden = false;
+});
+
+document.getElementById('btn-cancel-project-no')?.addEventListener('click', () => {
+  document.getElementById('cancel-project-modal').hidden = true;
+});
+
+document.getElementById('btn-cancel-project-yes')?.addEventListener('click', async () => {
+  const p = state.project;
+  const modal = document.getElementById('cancel-project-modal');
+  const btn   = document.getElementById('btn-cancel-project-yes');
+  modal.hidden = true;
+  btn.disabled = true;
+  try {
+    const res  = await fetch(`/api/project/${p.id}/cancel-pending`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || 'Failed to cancel', 'error'); return; }
+    showToast(data.cancelled > 0 ? `Cancelled ${data.cancelled} pending job${data.cancelled === 1 ? '' : 's'}` : 'No pending jobs to cancel', data.cancelled > 0 ? 'success' : 'info');
+  } catch (e) {
+    showToast('Failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
   }
 });
 

@@ -237,10 +237,33 @@ async function loadProjects() {
   renderProjects();
 }
 
-document.getElementById('btn-new-project').addEventListener('click', async () => {
-  const res = await fetch('/api/project', { method: 'POST' });
-  const p   = await res.json();
-  location.href = `/projects/${p.id}`;
+const newProjModal = document.getElementById('new-project-modal');
+
+document.getElementById('btn-new-project').addEventListener('click', () => {
+  newProjModal.hidden = false;
+});
+
+document.getElementById('btn-new-proj-cancel').addEventListener('click', () => {
+  newProjModal.hidden = true;
+});
+
+newProjModal.addEventListener('click', e => {
+  if (e.target === e.currentTarget) newProjModal.hidden = true;
+});
+
+document.querySelectorAll('.new-proj-card').forEach(card => {
+  card.addEventListener('click', async () => {
+    newProjModal.hidden = true;
+    const mode = card.dataset.mode;
+    const res  = await fetch('/api/project', { method: 'POST' });
+    const p    = await res.json();
+    await fetch(`/api/project/${p.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    location.href = `/projects/${p.id}`;
+  });
 });
 
 loadProjects();

@@ -854,6 +854,7 @@ html, body {
   background: rgba(0,0,0,.45);
   display: flex; align-items: center; justify-content: center;
 }
+.modal-backdrop[hidden] { display: none; }
 .modal-box {
   background: #fff; border-radius: 12px;
   padding: 24px; width: 340px; max-width: calc(100vw - 32px);
@@ -961,9 +962,30 @@ html, body {
   display: block;
 }
 
-/* standalone asset-props (not in two-col) centers nicely */
-#asset-props > .asset-props-img-wrap {
-  min-height: 180px;
+/* Start Segment button */
+.btn-start-segment {
+  display: block;
+  width: 100%;
+  margin-bottom: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 0;
+}
+
+/* Two-column layout inside asset-props */
+.asset-props-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: start;
+}
+.asset-props-split .asset-props-img-wrap {
+  min-height: 120px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.asset-props-split .asset-props-img-wrap img {
+  max-height: 200px;
 }
 .asset-props-details {
   padding: 12px 14px;
@@ -1922,3 +1944,83 @@ html, body {
   max-height: 48px; overflow: hidden;
 }
 .ab-preview-import-btn { width: 100%; margin-top: 4px; }
+
+/* ── New project type modal ─────────────────────────────────── */
+.new-proj-modal-box { max-width: 560px; }
+.new-proj-cards {
+  display: flex; gap: 10px; margin: 16px 0;
+}
+.new-proj-card {
+  flex: 1; display: flex; flex-direction: column; align-items: center;
+  gap: 6px; padding: 18px 12px; border: 2px solid var(--sl-color-neutral-200);
+  border-radius: 10px; background: #fff; cursor: pointer; text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+}
+.new-proj-card:hover { border-color: #3b82f6; background: #eff6ff; }
+.new-proj-card-icon { font-size: 24px; line-height: 1; }
+.new-proj-card-title { font-size: 13px; font-weight: 700; color: #1e293b; }
+.new-proj-card-desc { font-size: 11px; color: #64748b; line-height: 1.4; }
+
+/* ── Wan 2.2 segment editor ─────────────────────────────────── */
+.wan22-editor-body {
+  padding: 12px; overflow-y: auto;
+}
+.wan22-editor-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: start;
+}
+.wan22-editor-form {
+  display: flex; flex-direction: column; gap: 10px;
+}
+.wan22-editor-preview {
+  display: flex; flex-direction: column;
+}
+.wan22-first-frame-zone {
+  min-height: 120px;
+  background-size: cover;
+  background-position: center;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+.wan22-generate-check {
+  display: flex; align-items: center; gap: 8px; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: var(--sl-color-neutral-700);
+  padding: 4px 0;
+}
+.wan22-generate-check input[type="checkbox"] { flex-shrink: 0; }
+
+/* ── Wan 2.2 segment list ───────────────────────────────────── */
+.wan22-seg-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--sl-color-neutral-100);
+  cursor: pointer; font-size: 12px;
+}
+.wan22-seg-item:hover { background: var(--sl-color-neutral-50); }
+.wan22-seg-item.active { background: #eff6ff; }
+.wan22-seg-thumb {
+  width: 36px; height: 36px; object-fit: cover; border-radius: 4px;
+  background: var(--sl-color-neutral-200); flex-shrink: 0;
+}
+.wan22-seg-thumb-placeholder {
+  width: 36px; height: 36px; border-radius: 4px; flex-shrink: 0;
+  background: var(--sl-color-neutral-200); display: flex; align-items: center;
+  justify-content: center; font-size: 16px;
+}
+.wan22-seg-info { flex: 1; min-width: 0; }
+.wan22-seg-name { font-weight: 600; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wan22-seg-meta { font-size: 11px; color: var(--sl-color-neutral-500); }
+.wan22-seg-badge {
+  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;
+  white-space: nowrap; flex-shrink: 0;
+}
+.wan22-badge-awaiting { background: #f1f5f9; color: #64748b; }
+.wan22-badge-pending  { background: #f1f5f9; color: #64748b; }
+.wan22-badge-waiting  { background: #fffbeb; color: #b45309; }
+.wan22-badge-running  { background: #dbeafe; color: #1d4ed8; }
+.wan22-badge-done     { background: #dcfce7; color: #15803d; }
+.wan22-badge-failed   { background: #fee2e2; color: #b91c1c; }
+.wan22-seg-download { font-size: 11px; color: #3b82f6; text-decoration: none; flex-shrink: 0; }
+.wan22-seg-download:hover { text-decoration: underline; }

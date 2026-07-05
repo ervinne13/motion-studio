@@ -1,0 +1,14 @@
+[Unit]
+Description=Motion Studio
+After=network.target
+
+[Service]
+Type=simple
+User=ervinne
+WorkingDirectory=/home/ervinne/projects/motion-studio
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

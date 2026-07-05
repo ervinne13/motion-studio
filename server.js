@@ -8,13 +8,13 @@ import { randomUUID } from 'crypto';
 
 dotenv.config();
 
-import { probeVideo, extractFrameRange, concatVideos, mixAudio, convertFps, splitVideoAtFrame, hasAudioStream } from './lib/video.js';
+import { probeVideo, extractFrameRange, extractLastFrame, concatVideos, concatVideosWithXFade, mixAudio, convertFps, splitVideoAtFrame, hasAudioStream } from './lib/video.js';
 import { basename } from 'path';
 import {
   createProject, loadProject, saveProject, withProjectLock,
   computeSegments, uploadsDir, thumbsDir, projectDir,
 } from './lib/project.js';
-import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused } from './lib/queue.js';
+import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, cancelProjectPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused } from './lib/queue.js';
 import { generateQwenEdit } from './lib/generate.js';
 import { uploadVideo as comfyUploadVideo } from './lib/comfyui.js';
 
@@ -339,7 +339,7 @@ app.patch('/api/project/:id/segments/:segId', async (req, res) => {
       const project = await loadProject(id);
       const seg = project.segments.find(s => s.id === segId);
       if (!seg) { const e = new Error('Segment not found'); e.status = 404; throw e; }
-      const allowed = ['referenceImage', 'prompt', 'selected', 'generatedVideo', 'useBaseWorkflow'];
+      const allowed = ['referenceImage', 'prompt', 'selected', 'generatedVideo', 'useBaseWorkflow', 'firstFrameImage', 'durationSec'];
       allowed.forEach(k => { if (req.body[k] !== undefined) seg[k] = req.body[k]; });
       await saveProject(project);
       return project;
@@ -579,13 +579,163 @@ app.post('/api/project/:id/segments/:segId/duplicate', async (req, res) => {
   }
 });
 
+// ── Wan 2.2 image-to-video ────────────────────────────────────
+
+// POST /api/project/:id/wan22-segments — create a wan22-i2v segment from an image
+app.post('/api/project/:id/wan22-segments', async (req, res) => {
+  const { id } = req.params;
+  const { firstFrameImage, durationSec = 3, prompt = '' } = req.body ?? {};
+  if (!firstFrameImage) return res.status(400).json({ error: 'firstFrameImage required' });
+  try {
+    const project = await withProjectLock(id, async () => {
+      const project = await loadProject(id);
+      project.segments.push({
+        id:             `seg-${randomUUID().slice(0, 8)}`,
+        segType:        'wan22-i2v',
+        firstFrameImage,
+        prompt,
+        durationSec,
+        selected:       true,
+        generatedVideo: null,
+      });
+      await saveProject(project);
+      return project;
+    });
+    res.json({ project });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/project/:id/wan22-chain — create a segment chained from the last frame of fromSegId
+app.post('/api/project/:id/wan22-chain', async (req, res) => {
+  const { id } = req.params;
+  const { fromSegId } = req.body ?? {};
+  if (!fromSegId) return res.status(400).json({ error: 'fromSegId required' });
+  try {
+    const project = await loadProject(id);
+    const fromSeg = project.segments.find(s => s.id === fromSegId);
+    if (!fromSeg) return res.status(400).json({ error: 'Source segment not found' });
+
+    const { mkdir } = await import('fs/promises');
+    const upDir = uploadsDir(id);
+    await mkdir(upDir, { recursive: true });
+
+    const frameFile = `chain_${fromSegId}_${Date.now()}.png`;
+    const framePath = join(upDir, frameFile);
+
+    if (fromSeg.generatedVideo) {
+      const videoPath = join(projectDir(id), 'generated', fromSeg.generatedVideo);
+      await extractLastFrame(videoPath, framePath);
+    } else if (fromSeg.firstFrameImage) {
+      // No generated video yet — reuse the same first-frame image
+      const { copyFile } = await import('fs/promises');
+      await copyFile(join(upDir, fromSeg.firstFrameImage), framePath);
+    } else {
+      return res.status(400).json({ error: 'Source segment has no image or generated video' });
+    }
+
+    const newSeg = {
+      id:             `seg-${randomUUID().slice(0, 8)}`,
+      segType:        'wan22-i2v',
+      firstFrameImage: frameFile,
+      prompt:         fromSeg.prompt ?? '',
+      durationSec:    fromSeg.durationSec ?? 3,
+      selected:       true,
+      generatedVideo: null,
+    };
+    await withProjectLock(id, async () => {
+      const p = await loadProject(id);
+      p.segments.push(newSeg);
+      await saveProject(p);
+    });
+    const updated = await loadProject(id);
+    res.json({ segment: newSeg, project: updated });
+  } catch (e) {
+    console.error('[wan22-chain]', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/project/:id/wan22-generate — queue generation for selected wan22 segments
+app.post('/api/project/:id/wan22-generate', async (req, res) => {
+  const { id } = req.params;
+  const { segIds, retryOnFailure, autoRenderOnFinish = false, upscaleMode: _upscaleModeW, use2xUpscale = false, use2xFps = false, rifeMultiplier: _rifeMulW, fadeTransition = false } = req.body ?? {};
+  const rifeMultiplier = _rifeMulW ?? (use2xFps ? 2 : 0);
+  const upscaleModeW   = _upscaleModeW ?? (use2xUpscale ? 'esrgan' : 'none');
+  try {
+    const project = await loadProject(id);
+    const { mkdir } = await import('fs/promises');
+    const outputDir = join(projectDir(id), 'generated');
+    await mkdir(outputDir, { recursive: true });
+
+    const resolvedRetry = retryOnFailure ?? project.retryOnFailure ?? false;
+    const batchId = `${id.slice(0, 6)}-${Date.now()}`;
+
+    const segs = project.segments.filter(s =>
+      s.segType === 'wan22-i2v' && (segIds ? segIds.includes(s.id) : s.selected)
+    );
+    if (!segs.length) return res.status(400).json({ error: 'No segments selected for generation' });
+
+    const jobs = [];
+    let lastJobId = null;
+    for (const seg of segs) {
+      const segIdx     = project.segments.indexOf(seg);
+      const outputPath = join(outputDir, `seg${segIdx + 1}_${batchId}.mp4`);
+      const job = await enqueue({
+        jobType:             'wan22-i2v',
+        projectId:           id,
+        projectName:         project.name || 'untitled',
+        segId:               seg.id,
+        segmentIndex:        segIdx,
+        firstFrameImagePath: join(uploadsDir(id), seg.firstFrameImage),
+        prompt:              seg.prompt || '',
+        durationSec:         seg.durationSec || 3,
+        outputPath,
+        retryOnFailure:      resolvedRetry,
+      });
+      jobs.push(job);
+      lastJobId = job.id;
+      subscribeJob(job.id, async updated => {
+        if (updated.status === 'done') await syncJobToProject(updated).catch(() => {});
+      });
+    }
+
+    if (autoRenderOnFinish && lastJobId) {
+      const renderJob = await enqueue({
+        jobType:        'auto-render',
+        projectId:      id,
+        projectName:    project.name || 'untitled',
+        upscaleMode:    upscaleModeW,
+        use2xUpscale,
+        includeAudio:   false,
+        rifeMultiplier,
+        fadeTransition,
+        retryOnFailure: resolvedRetry,
+      }, lastJobId);
+      jobs.push(renderJob);
+    }
+
+    res.json({ jobs });
+  } catch (e) {
+    console.error('[wan22-generate]', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ── Generate (enqueue per segment) ────────────────────────────
 // POST /api/project/:id/generate
 // Body: { clipId, segmentSec, genFps, prompt, seed, segIds? }
 // Returns { jobs: [...] } — one job per segment, chained via dependsOn
 app.post('/api/project/:id/generate', async (req, res) => {
   const { id } = req.params;
-  const { clipId, prompt = '', seed, segIds, megapixels, retryOnFailure, autoRenderOnFinish = false, includeAudio = false, use2xUpscale = false, use2xFps = false } = req.body;
+  const { clipId, prompt = '', seed, segIds, megapixels, retryOnFailure, autoRenderOnFinish = false, includeAudio = false, upscaleMode: _upscaleMode, use2xUpscale = false, use2xFps = false, rifeMultiplier: _rifeMul } = req.body;
+  const rifeMultiplier = _rifeMul ?? (use2xFps ? 2 : 0);
+  // upscaleMode ∈ 'none' | 'esrgan' | 'seedvr'; fall back to legacy use2xUpscale boolean.
+  const upscaleMode   = _upscaleMode ?? (use2xUpscale ? 'esrgan' : 'none');
+  const doUpscale     = upscaleMode === 'esrgan' || upscaleMode === 'seedvr';
+  const upscaleSuffix = upscaleMode === 'seedvr' ? '_1440' : '_2x';
+  const upscaleJobType = upscaleMode === 'seedvr' ? 'seedvr-1440' : 'esrgan-2x';
 
   try {
     const project = await loadProject(id);
@@ -678,10 +828,10 @@ app.post('/api/project/:id/generate', async (req, res) => {
 
       let segLastJobId = job.id;
 
-      if (use2xUpscale) {
-        const upscaledPath = outputPath.replace(/\.mp4$/i, '_2x.mp4');
-        const esrganJob = await enqueue({
-          jobType:      'esrgan-2x',
+      if (doUpscale) {
+        const upscaledPath = outputPath.replace(/\.mp4$/i, `${upscaleSuffix}.mp4`);
+        const upscaleJob = await enqueue({
+          jobType:      upscaleJobType,
           projectId:    id,
           projectName:  project.name,
           segmentIndex,
@@ -689,22 +839,23 @@ app.post('/api/project/:id/generate', async (req, res) => {
           outputPath:   upscaledPath,
           retryOnFailure: resolvedRetryOnFailure,
         }, segLastJobId);
-        segLastJobId = esrganJob.id;
-        jobs.push(esrganJob);
+        segLastJobId = upscaleJob.id;
+        jobs.push(upscaleJob);
       }
 
-      if (use2xFps) {
-        const rifeInputPath  = use2xUpscale
-          ? outputPath.replace(/\.mp4$/i, '_2x.mp4')
+      if (rifeMultiplier > 0) {
+        const rifeInputPath  = doUpscale
+          ? outputPath.replace(/\.mp4$/i, `${upscaleSuffix}.mp4`)
           : outputPath;
         const rifeOutputPath = rifeInputPath.replace(/\.mp4$/i, '_rife.mp4');
         const rifeJob = await enqueue({
-          jobType:      'rife-segment',
-          projectId:    id,
-          projectName:  project.name,
+          jobType:        'rife-segment',
+          projectId:      id,
+          projectName:    project.name,
           segmentIndex,
-          inputPath:    rifeInputPath,
-          outputPath:   rifeOutputPath,
+          inputPath:      rifeInputPath,
+          outputPath:     rifeOutputPath,
+          rifeMultiplier,
           retryOnFailure: resolvedRetryOnFailure,
         }, segLastJobId);
         segLastJobId = rifeJob.id;
@@ -719,9 +870,10 @@ app.post('/api/project/:id/generate', async (req, res) => {
         jobType:        'auto-render',
         projectId:      id,
         projectName:    project.name,
+        upscaleMode,
         use2xUpscale,
         includeAudio,
-        use2xFps,
+        rifeMultiplier,
         retryOnFailure: resolvedRetryOnFailure,
       }, lastJobId);
       jobs.push(renderJob);
@@ -730,6 +882,67 @@ app.post('/api/project/:id/generate', async (req, res) => {
     res.json({ jobs });
   } catch (e) {
     console.error('Generate error:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ── Probe: 1-frame SCAIL identity check ───────────────────────
+// Runs the base workflow for a single frame (~20-30s) so you can confirm the
+// SCAIL identity insertion before committing GPU hours to a full batch.
+// Does not touch segmentation — pure, independent pre-check.
+// Body: { clipId, segId?, prompt?, seed?, megapixels? }
+app.post('/api/project/:id/probe', async (req, res) => {
+  const { id } = req.params;
+  const { clipId, segId, prompt, seed, megapixels } = req.body;
+  try {
+    const project = await loadProject(id);
+    const clip    = project.sourceClips.find(c => c.id === clipId);
+    if (!clip) return res.status(404).json({ error: 'Clip not found' });
+
+    const clipFileNames = new Set(project.sourceClips.map(c => c.filename));
+    const defaultRef = project.projectReferenceImage
+      || project.assets.find(a => !clipFileNames.has(a) && /\.(png|jpe?g|webp|gif|avif)$/i.test(a))
+      || null;
+    if (!defaultRef) return res.status(400).json({ error: 'No reference image found — upload an image first' });
+
+    // Probe the chosen segment's start (or the very first frame if unsegmented).
+    const clipSegs      = project.segments.filter(s => s.sourceClipId === clipId);
+    const seg           = segId ? clipSegs.find(s => s.id === segId) : clipSegs[0];
+    const ref           = seg?.referenceImage || defaultRef;
+    const genFps        = project.useSourceFps ? (clip.fps || 24) : (project.genFps || 24);
+    const genStartFrame = seg ? Math.round(seg.startFrame / clip.fps * genFps) : 0;
+
+    const { mkdir } = await import('fs/promises');
+    const outputDir = join(projectDir(id), 'generated');
+    await mkdir(outputDir, { recursive: true });
+
+    const stamp      = Date.now();
+    const outFile    = `probe_${stamp}.png`;
+    const outputPath = join(outputDir, outFile);
+
+    const job = await enqueue({
+      jobType:            'probe',
+      projectId:          id,
+      projectName:        project.name || 'untitled',
+      clipId,
+      segId:              seg?.id ?? null,
+      motionVideoPath:    join(uploadsDir(id), clip.filename),
+      referenceImagePath: join(uploadsDir(id), ref),
+      genFps,
+      startFrame:         genStartFrame,
+      clipFps:            clip.fps,
+      prompt:             prompt || project.defaultPrompt || '',
+      seed:               seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32)),
+      mode:               project.mode || 'subject-replacement',
+      megapixels:         megapixels ?? project.megapixels ?? 0.5,
+      outputPath,
+      outputFile:         outFile,
+      jobPrefix:          `motion-studio/probe_${stamp}`,
+    });
+
+    res.json({ jobId: job.id, outputFile: outFile, mediaUrl: `/media/${id}/generated/${outFile}` });
+  } catch (e) {
+    console.error('[probe]', e);
     res.status(500).json({ error: e.message });
   }
 });
@@ -783,7 +996,12 @@ app.post('/api/project/:id/frame-edit', async (req, res) => {
 // POST /api/project/:id/export
 app.post('/api/project/:id/export', async (req, res) => {
   const { id } = req.params;
-  const { includeAudio = false, use2xFps = false, use2xUpscale = false } = req.body ?? {};
+  const { includeAudio = false, use2xFps = false, upscaleMode: _upscaleModeX, use2xUpscale = false, fadeTransition = false, rifeMultiplier: _rifeMulX } = req.body ?? {};
+  const rifeMultiplierX = _rifeMulX ?? (use2xFps ? 2 : 0);
+  const upscaleModeX   = _upscaleModeX ?? (use2xUpscale ? 'esrgan' : 'none');
+  const doUpscaleX     = upscaleModeX === 'esrgan' || upscaleModeX === 'seedvr';
+  const upscaleSuffixX = upscaleModeX === 'seedvr' ? '_1440' : '_2x';
+  const upscaleJobTypeX = upscaleModeX === 'seedvr' ? 'seedvr-1440' : 'esrgan-2x';
   try {
     const project  = await loadProject(id);
     const genSegs  = project.segments.filter(s => s.generatedVideo && s.selected !== false);
@@ -793,55 +1011,71 @@ app.post('/api/project/:id/export', async (req, res) => {
     const genDir    = join(projectDir(id), 'generated');
     await mkdir(genDir, { recursive: true });
 
-    const inputs = await Promise.all(genSegs.map(async s => {
-      const orig = join(genDir, s.generatedVideo);
-      if (use2xUpscale) {
-        const up = orig.replace(/\.mp4$/i, '_2x.mp4');
-        return await stat(up).then(() => up).catch(() => orig);
+    // If ESRGAN or RIFE requested, route through queued jobs so each segment is
+    // processed individually and auto-render picks the best available file.
+    if (doUpscaleX || rifeMultiplierX > 0) {
+      const pendingJobs = [];
+      let lastJobId = null;
+
+      if (doUpscaleX) {
+        for (const seg of genSegs) {
+          const origPath     = join(genDir, seg.generatedVideo);
+          const upscaledPath = origPath.replace(/\.mp4$/i, `${upscaleSuffixX}.mp4`);
+          // Skip if already upscaled
+          const alreadyDone  = await stat(upscaledPath).then(() => true).catch(() => false);
+          if (alreadyDone) continue;
+          const upscaleJob = await enqueue({
+            jobType:      upscaleJobTypeX,
+            projectId:    id,
+            projectName:  project.name,
+            segmentIndex: project.segments.indexOf(seg),
+            inputPath:    origPath,
+            outputPath:   upscaledPath,
+          });
+          pendingJobs.push(upscaleJob);
+          lastJobId = upscaleJob.id;
+        }
       }
-      return orig;
-    }));
+
+      // auto-render picks the best per-segment file and concats; spawns RIFE if rifeMultiplier > 0
+      const renderJob = await enqueue({
+        jobType:        'auto-render',
+        projectId:      id,
+        projectName:    project.name,
+        upscaleMode:    upscaleModeX,
+        includeAudio,
+        fadeTransition,
+        rifeMultiplier: rifeMultiplierX,
+      }, lastJobId);
+      pendingJobs.push(renderJob);
+
+      return res.json({ pending: true, jobs: pendingJobs, job: pendingJobs[0] });
+    }
+
+    // No post-processing — sync concat + immediate download
+    const inputs = genSegs.map(s => join(genDir, s.generatedVideo));
     const stamp      = Date.now();
     const concatFile = `export_${stamp}_concat.mp4`;
     const concatPath = join(genDir, concatFile);
 
-    await concatVideos(inputs, concatPath);
+    if (fadeTransition && inputs.length > 1) {
+      await concatVideosWithXFade(inputs, concatPath, 0.5);
+    } else {
+      await concatVideos(inputs, concatPath);
+    }
 
     let outFile  = `export_${stamp}.mp4`;
     let outPath  = join(genDir, outFile);
 
     if (includeAudio && project.sourceClips?.length) {
       const audioSource = join(projectDir(id), 'uploads', project.sourceClips[0].filename);
-      // Auto-repair if clip was previously converted without audio (old bug)
       await repairClipAudio(audioSource).catch(() => {});
       await mixAudio(concatPath, audioSource, outPath);
-      // clean up silent concat
       const { unlink } = await import('fs/promises');
       await unlink(concatPath).catch(() => {});
     } else {
-      // rename concat → final (no audio mixing needed)
       const { rename } = await import('fs/promises');
       await rename(concatPath, outPath);
-    }
-
-    if (use2xFps) {
-      const rife2xFile = `export_${stamp}_2x.mp4`;
-      const rife2xPath = join(genDir, rife2xFile);
-      const job = await enqueue({
-        jobType:     'rife-2x',
-        projectId:   id,
-        projectName: project.name,
-        inputPath:   outPath,
-        outputPath:  rife2xPath,
-        outputFile:  rife2xFile,
-      });
-      return res.json({
-        rife2xPending: true,
-        jobId:        job.id,
-        job,
-        basePath:     `/media/${id}/generated/${encodeURIComponent(outFile)}`,
-        baseFilename: outFile,
-      });
     }
 
     res.json({ path: `/media/${id}/generated/${encodeURIComponent(outFile)}`, filename: outFile });
@@ -991,6 +1225,13 @@ app.delete('/api/jobs/:jobId', async (req, res) => {
 app.post('/api/jobs/cancel-pending', async (req, res) => {
   try {
     const count = await cancelAllPending();
+    res.json({ cancelled: count });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/project/:id/cancel-pending', async (req, res) => {
+  try {
+    const count = await cancelProjectPending(req.params.id);
     res.json({ cancelled: count });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

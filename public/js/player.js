@@ -69,6 +69,22 @@ export function playerBuildPlaylist(segments, projectId, clips) {
   playlist = [];
 
   for (const seg of segments) {
+    // wan22-i2v: no source clip — play generated video directly
+    if (seg.segType === 'wan22-i2v') {
+      if (!seg.generatedVideo || hiddenSegIds.has(seg.id)) continue;
+      const segDur     = seg.durationSec ?? 3;
+      const globalStart = globalTime;
+      const globalEnd   = globalTime + segDur;
+      globalTime = globalEnd;
+      const src = `/media/${projectId}/generated/${encodeURIComponent(seg.generatedVideo)}`;
+      playlist.push({
+        segId: seg.id, src, localStart: 0, localEnd: segDur,
+        globalStart, globalEnd, clipId: null, clipFps: 16,
+        sourceStartSec: 0, isGenerated: true, clipSrc: src,
+      });
+      continue;
+    }
+
     const clip = clips.find(c => c.id === seg.sourceClipId);
     if (!clip) continue;
     const clipFps    = clip.fps;
@@ -86,17 +102,8 @@ export function playerBuildPlaylist(segments, projectId, clips) {
     const localEnd   = isGenerated ? segDur : (seg.startFrame + seg.frameCount) / clipFps;
 
     playlist.push({
-      segId: seg.id,
-      src,
-      localStart,
-      localEnd,
-      globalStart,
-      globalEnd,
-      clipId: clip.id,
-      clipFps,
-      sourceStartSec: seg.startFrame / clipFps,
-      isGenerated,
-      clipSrc,
+      segId: seg.id, src, localStart, localEnd, globalStart, globalEnd,
+      clipId: clip.id, clipFps, sourceStartSec: seg.startFrame / clipFps, isGenerated, clipSrc,
     });
   }
 
@@ -327,7 +334,7 @@ function dispatchTimeUpdate() {
   const cur        = video.currentTime || 0;
   const sourceTime = entry.localStart === 0 ? entry.sourceStartSec + cur : cur;
   document.dispatchEvent(new CustomEvent('player:timeupdate', {
-    detail: { currentTime: sourceTime, clipId: entry.clipId, fps: entry.clipFps, isPlaying: !video.paused }
+    detail: { currentTime: sourceTime, clipId: entry.clipId, fps: entry.clipFps, isPlaying: !video.paused, segId: entry.isGenerated && !entry.clipId ? entry.segId : null }
   }));
 }
 

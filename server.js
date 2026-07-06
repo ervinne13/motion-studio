@@ -740,7 +740,7 @@ function mpForShortSide(width, height, shortTarget = 720) {
 // Resolve a resolution setting (numeric MP string, or the '720p' dynamic preset)
 // into a concrete megapixels number, sizing off the reference image that drives output.
 async function resolveMegapixelsSetting(projectId, refImageFilename, requested, projectMegapixels) {
-  const val = requested ?? projectMegapixels ?? 0.5;
+  const val = requested ?? projectMegapixels ?? '720p';
   if ((val === '720p' || val === 720) && refImageFilename) {
     try {
       const { width, height } = await probeImageSize(join(uploadsDir(projectId), refImageFilename));

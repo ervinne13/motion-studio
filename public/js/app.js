@@ -84,7 +84,7 @@ function applyProject() {
   const dsEl = document.getElementById('default-seed');
   if (dsEl) dsEl.value = String(p.defaultSeed ?? -1);
   const resEl = document.getElementById('gen-resolution');
-  if (resEl) resEl.value = String(p.megapixels ?? '0.5');
+  if (resEl) resEl.value = String(p.megapixels ?? '720p');
   const retryEl = document.getElementById('retry-on-failure');
   if (retryEl) retryEl.checked = !!p.retryOnFailure;
   // Reset flag after Shoelace finishes processing any queued microtasks
@@ -571,7 +571,7 @@ document.getElementById('btn-generate').addEventListener('click', async () => {
   document.getElementById('gen-modal-name').value   = p.name || 'untitled';
   document.getElementById('gen-modal-mode').value   = p.mode || 'subject-replacement';
   document.getElementById('gen-modal-prompt').value = p.defaultPrompt || '';
-  document.getElementById('gen-modal-resolution').value = String(p.megapixels ?? '0.5');
+  document.getElementById('gen-modal-resolution').value = String(p.megapixels ?? '720p');
   document.getElementById('gen-modal-retry').checked = p.retryOnFailure ?? true;
   document.getElementById('gen-modal-count').textContent = n;
   document.getElementById('generate-modal').hidden  = false;
@@ -814,13 +814,15 @@ const _pendingQwenJobs = new Map(); // jobId → true
 let _activeQwenJobId = null;
 
 // Estimated generation time: ~10 min per 81 frames, linear scale
-// Per-frame seconds by resolution. Measured: 0.74MP → 4.4s/f; past ~0.8MP the
-// WanVAE spills VRAM and offloads, so cost jumps super-linearly (0.93MP/720p →
-// 17.2s/f, i.e. ~23min/81-frame segment vs ~6min at 640p).
+// Per-frame seconds by resolution. Calibrated to measured segments:
+// 0.5MP → ~6.2s/f, 0.92MP → ~20s/f. Cost rises ~quadratically with megapixels
+// (attention ∝ tokens² ∝ pixels²), which also captures the VRAM-offload slowdown
+// at higher res without a hard threshold. Still approximate — real times vary
+// ±20% with GPU load, so this is a rough ETA, not a promise.
 function _secsPerFrame(megapixels) {
   const mp = parseFloat(megapixels);
-  if (!mp || isNaN(mp)) return 600 / 81; // legacy fallback (~7.4s) when unknown
-  return mp > 0.8 ? 17.2 : 5.95 * mp;
+  if (!mp || isNaN(mp)) return 600 / 81; // fallback when unknown
+  return 24 * mp * mp;
 }
 // Qwen image edit typically finishes in 1–1.5 min
 const _QWEN_ESTIMATED_SECS = 90;
@@ -1365,17 +1367,32 @@ function showJobInPanel(jobId) {
     `;
   } else {
     const durSec = job.params ? (job.params.frameCount / job.params.genFps).toFixed(1) : '—';
+    const prompt = job.params?.prompt?.trim();
     specificRows = `
       <div class="asset-props-row"><span>Segment #</span><span>${seg}</span></div>
       <div class="asset-props-row"><span>Frames</span><span>${job.params?.frameCount ?? '—'}</span></div>
       <div class="asset-props-row"><span>Gen FPS</span><span>${job.params?.genFps ?? '—'}</span></div>
       <div class="asset-props-row"><span>Duration</span><span>${durSec}s</span></div>
+      ${outputFile ? `<div class="asset-props-row"><span>Size</span><span id="job-video-size">…</span></div>` : ''}
       <div class="asset-props-row"><span>Start frame</span><span>${job.params?.startFrame ?? 0}</span></div>
       <div class="asset-props-row"><span>Seed</span><span>${job.params?.seed ?? '—'}</span></div>
+      <div class="asset-props-row asset-props-row--prompt"><span>Prompt</span><span>${prompt ? escHtml(prompt) : '<em style="opacity:.55">(none)</em>'}</span></div>
     `;
   }
 
   document.getElementById('job-props-details').innerHTML = sharedRows + specificRows + tailRows;
+
+  // Read the real output dimensions from the generated file (async, no server call).
+  if (outputFile && pid) {
+    const sizeEl = document.getElementById('job-video-size');
+    if (sizeEl) {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.onloadedmetadata = () => { sizeEl.textContent = v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '—'; };
+      v.onerror = () => { sizeEl.textContent = '—'; };
+      v.src = `/media/${pid}/generated/${encodeURIComponent(outputFile)}`;
+    }
+  }
 
   if (isLive) {
     _elapsedTimer = setInterval(() => {
@@ -2632,6 +2649,7 @@ function _mobBuildSegBody(pid, segIdx, asset, job) {
     durSec      ? ['Duration', `${durSec}s`] : null,
     ['Start frame', job.params?.startFrame ?? 0],
     ['Seed',    job.params?.seed ?? '—'],
+    ['Prompt',  job.params?.prompt?.trim() ? escHtml(job.params.prompt.trim()) : '(none)'],
     ['Started', fmtT(job.startedAt)],
     ['Elapsed', isLive
       ? `<span class="mob-elapsed" data-started-at="${job.startedAt}">${elapsed}</span>`

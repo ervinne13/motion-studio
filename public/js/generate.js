@@ -137,8 +137,8 @@ async function onGenerate() {
   try {
     const id     = _projectId;
     const mode   = document.getElementById('sel-mode').value;
-    const fps    = parseInt(document.getElementById('adv-fps').value, 10) || 24;
-    const frames = parseInt(document.getElementById('adv-frames').value, 10) || 81;
+    const fps    = parseInt(document.getElementById('adv-fps').value, 10) || 30;
+    const frames = parseInt(document.getElementById('adv-frames').value, 10) || 61;
     const prompt = document.getElementById('adv-prompt').value.trim();
     const seed   = parseInt(document.getElementById('adv-seed').value, 10);
 
@@ -185,7 +185,7 @@ async function onProbe() {
   try {
     const id     = _projectId;
     const mode   = document.getElementById('sel-mode').value;
-    const fps    = parseInt(document.getElementById('adv-fps').value, 10) || 24;
+    const fps    = parseInt(document.getElementById('adv-fps').value, 10) || 30;
     const prompt = document.getElementById('adv-prompt').value.trim();
     const seed   = parseInt(document.getElementById('adv-seed').value, 10);
 

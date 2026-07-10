@@ -12,9 +12,9 @@ import { probeVideo, probeImageSize, extractFrameRange, extractLastFrame, concat
 import { basename } from 'path';
 import {
   createProject, loadProject, saveProject, withProjectLock,
-  computeSegments, uploadsDir, thumbsDir, projectDir,
+  computeSegments, effectiveGenFps, uploadsDir, thumbsDir, projectDir,
 } from './lib/project.js';
-import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, cancelProjectPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused } from './lib/queue.js';
+import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, cancelProjectPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused, pauseProject, resumeProject, isProjectPaused } from './lib/queue.js';
 import { generateQwenEdit } from './lib/generate.js';
 import { uploadVideo as comfyUploadVideo } from './lib/comfyui.js';
 
@@ -122,7 +122,7 @@ app.patch('/api/project/:id', async (req, res) => {
   try {
     const project = await withProjectLock(id, async () => {
       const project = await loadProject(id);
-      const allowed = ['name', 'mode', 'fps', 'aspectRatio', 'defaultPrompt', 'defaultSeed', 'genFps', 'genFramesPerSegment', 'useSourceFps', 'archived', 'megapixels', 'retryOnFailure'];
+      const allowed = ['name', 'mode', 'fps', 'aspectRatio', 'defaultPrompt', 'defaultSeed', 'genFps', 'genFramesPerSegment', 'useSourceFps', 'archived', 'megapixels', 'sourceAdherence', 'retryOnFailure'];
       allowed.forEach(k => { if (req.body[k] !== undefined) project[k] = req.body[k]; });
 
       if (req.body.genFps !== undefined || req.body.genFramesPerSegment !== undefined || req.body.useSourceFps !== undefined) {
@@ -131,7 +131,7 @@ app.patch('/api/project/:id', async (req, res) => {
         project.segments = project.sourceClips
           .filter(clip => clipsWithSegs.has(clip.id))
           .flatMap(clip => {
-            const genFps = project.useSourceFps ? clip.fps : (project.genFps || 24);
+            const genFps = effectiveGenFps(project, clip.fps);
             return computeSegments(clip.id, clip.totalFrames, clip.fps, genFps, genFrms);
           });
       }
@@ -287,7 +287,7 @@ app.post('/api/project/:id/clips/:clipId/segments', async (req, res) => {
     const clipSnap = projectSnap.sourceClips.find(c => c.id === clipId);
     if (!clipSnap) return res.status(404).json({ error: 'Clip not found' });
 
-    const genFps  = projectSnap.useSourceFps ? clipSnap.fps : (projectSnap.genFps || 24);
+    const genFps  = effectiveGenFps(projectSnap, clipSnap.fps);
     const genFrms = projectSnap.genFramesPerSegment || 81;
     const clipPath = join(uploadsDir(id), clipSnap.filename);
 
@@ -444,6 +444,23 @@ app.delete('/api/project/:id/segments/:segId', async (req, res) => {
   }
 });
 
+// Delete a segment AND every segment after it (timeline order) — "shorten from here".
+app.delete('/api/project/:id/segments/:segId/and-after', async (req, res) => {
+  const { id, segId } = req.params;
+  try {
+    const project = await withProjectLock(id, async () => {
+      const project = await loadProject(id);
+      const idx = project.segments.findIndex(s => s.id === segId);
+      if (idx !== -1) project.segments = project.segments.slice(0, idx);
+      await saveProject(project);
+      return project;
+    });
+    res.json({ project });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Snap n DOWN to the nearest (4k+1), minimum 1
 function snapFloor4n1(n) {
   if (n < 1) return 1;
@@ -468,7 +485,7 @@ app.post('/api/project/:id/segments/:segId/split', async (req, res) => {
     const { atSourceFrame } = req.body;
     if (atSourceFrame == null) { const e = new Error('atSourceFrame required'); e.status = 400; throw e; }
 
-    const genFps  = project.useSourceFps ? clip.fps : (project.genFps ?? 24);
+    const genFps  = effectiveGenFps(project, clip.fps);
     const clipFps = clip.fps;
 
     const cursorRel = atSourceFrame - seg.startFrame;
@@ -757,7 +774,7 @@ async function resolveMegapixelsSetting(projectId, refImageFilename, requested, 
 // Returns { jobs: [...] } — one job per segment, chained via dependsOn
 app.post('/api/project/:id/generate', async (req, res) => {
   const { id } = req.params;
-  const { clipId, prompt = '', seed, segIds, megapixels, retryOnFailure, autoRenderOnFinish = false, includeAudio = false, upscaleMode: _upscaleMode, use2xUpscale = false, use2xFps = false, rifeMultiplier: _rifeMul } = req.body;
+  const { clipId, prompt = '', seed, segIds, megapixels, sourceAdherence, retryOnFailure, autoRenderOnFinish = false, includeAudio = false, upscaleMode: _upscaleMode, use2xUpscale = false, use2xFps = false, rifeMultiplier: _rifeMul } = req.body;
   const rifeMultiplier = _rifeMul ?? (use2xFps ? 2 : 0);
   // upscaleMode ∈ 'none' | 'esrgan' | 'seedvr'; fall back to legacy use2xUpscale boolean.
   const upscaleMode   = _upscaleMode ?? (use2xUpscale ? 'esrgan' : 'none');
@@ -783,8 +800,9 @@ app.post('/api/project/:id/generate', async (req, res) => {
     const resolvedSeed       = seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32));
     const resolvedPrompt     = prompt || project.defaultPrompt || '';
     const resolvedMegapixels    = await resolveMegapixelsSetting(id, defaultRef, megapixels, project.megapixels);
+    const resolvedSourceAdherence = sourceAdherence ?? project.sourceAdherence ?? 'balanced';
     const resolvedRetryOnFailure = retryOnFailure ?? project.retryOnFailure ?? false;
-    const genFps         = project.useSourceFps ? (clip.fps || 24) : (project.genFps || 24);
+    const genFps         = effectiveGenFps(project, clip.fps);
 
     // Project segments are the canonical segmentation — one job per selected segment
     const allClipSegs = project.segments.filter(s => s.sourceClipId === clipId);
@@ -837,6 +855,7 @@ app.post('/api/project/:id/generate', async (req, res) => {
         seed:                   resolvedSeed,
         mode:                   project.mode || 'subject-replacement',
         megapixels:             resolvedMegapixels,
+        sourceAdherence:        resolvedSourceAdherence,
         retryOnFailure:         resolvedRetryOnFailure,
         outputPath,
         jobPrefix:              `motion-studio/${batchId}_seg${segmentIndex + 1}`,
@@ -921,7 +940,7 @@ app.post('/api/project/:id/generate', async (req, res) => {
 // Body: { clipId, segId?, prompt?, seed?, megapixels? }
 app.post('/api/project/:id/probe', async (req, res) => {
   const { id } = req.params;
-  const { clipId, segId, prompt, seed, megapixels } = req.body;
+  const { clipId, segId, prompt, seed, megapixels, sourceAdherence } = req.body;
   try {
     const project = await loadProject(id);
     const clip    = project.sourceClips.find(c => c.id === clipId);
@@ -937,7 +956,7 @@ app.post('/api/project/:id/probe', async (req, res) => {
     const clipSegs      = project.segments.filter(s => s.sourceClipId === clipId);
     const seg           = segId ? clipSegs.find(s => s.id === segId) : clipSegs[0];
     const ref           = seg?.referenceImage || defaultRef;
-    const genFps        = project.useSourceFps ? (clip.fps || 24) : (project.genFps || 24);
+    const genFps        = effectiveGenFps(project, clip.fps);
     const genStartFrame = seg ? Math.round(seg.startFrame / clip.fps * genFps) : 0;
 
     const { mkdir } = await import('fs/promises');
@@ -963,6 +982,7 @@ app.post('/api/project/:id/probe', async (req, res) => {
       seed:               seed ?? (project.defaultSeed > 0 ? project.defaultSeed : Math.floor(Math.random() * 2 ** 32)),
       mode:               project.mode || 'subject-replacement',
       megapixels:         await resolveMegapixelsSetting(id, ref, megapixels, project.megapixels),
+      sourceAdherence:    sourceAdherence ?? project.sourceAdherence ?? 'balanced',
       outputPath,
       outputFile:         outFile,
       jobPrefix:          `motion-studio/probe_${stamp}`,
@@ -1182,6 +1202,15 @@ app.get('/api/jobs/:jobId', async (req, res) => {
   res.json({ job });
 });
 
+// ── Server restart ─────────────────────────────────────────────
+// Exit non-zero so systemd (Restart=on-failure) brings the process back (~5s).
+// A running generation is interrupted; resumeOnStartup resets it to pending on boot.
+app.post('/api/server/restart', (req, res) => {
+  console.log('[server] restart requested via API');
+  res.json({ ok: true, message: 'Server restarting…' });
+  setTimeout(() => process.exit(1), 250); // let the response flush first
+});
+
 // SSE global stream — one connection covers all job updates
 app.get('/api/jobs/stream', async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -1237,6 +1266,19 @@ app.get('/api/queue-status', (_req, res) => res.json({ paused: isQueuePaused() }
 app.post('/api/jobs/pause-all', async (req, res) => {
   const jobs = await pauseAllJobs();
   res.json({ paused: true, count: jobs.length });
+});
+
+// Per-project pause/resume — only this project's jobs; other projects keep running.
+app.post('/api/project/:id/pause', async (req, res) => {
+  const jobs = await pauseProject(req.params.id);
+  res.json({ paused: true, count: jobs.length });
+});
+app.post('/api/project/:id/resume', async (req, res) => {
+  const jobs = await resumeProject(req.params.id);
+  res.json({ paused: false, count: jobs.length });
+});
+app.get('/api/project/:id/pause-status', async (req, res) => {
+  res.json({ paused: await isProjectPaused(req.params.id) });
 });
 
 app.post('/api/jobs/resume-all', async (req, res) => {

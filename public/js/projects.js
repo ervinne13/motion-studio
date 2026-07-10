@@ -149,6 +149,7 @@ function makeCard(p) {
   const renderedLabel = p.hasRender ? `<span class="proj-meta-rendered">Rendered</span>` : '';
 
   card.innerHTML = `
+    <a class="proj-card-link" href="/projects/${p.id}" aria-label="Open ${escHtml(p.name)}"></a>
     <div class="proj-thumb-wrap">${thumbHtml(p)}</div>
     <div class="proj-info">
       <div class="proj-name" title="${escHtml(p.name)}">${escHtml(p.name)}</div>
@@ -159,10 +160,8 @@ function makeCard(p) {
     <button class="proj-delete" title="Delete project" data-id="${p.id}">✕</button>
   `;
 
-  card.addEventListener('click', e => {
-    if (e.target.closest('.proj-delete') || e.target.closest('.proj-archive')) return;
-    location.href = `/projects/${p.id}`;
-  });
+  // Navigation is handled by the stretched .proj-card-link <a> (native link:
+  // right-click / ⌘-click / middle-click → open in new tab all work).
   card.querySelector('.proj-archive').addEventListener('click', e => { e.stopPropagation(); toggleArchive(p); });
   card.querySelector('.proj-delete').addEventListener('click', e => { e.stopPropagation(); deleteProject(p); });
   return card;
@@ -181,6 +180,7 @@ function makeRow(p) {
   const modified = relativeTime(p.updatedAt);
 
   row.innerHTML = `
+    <a class="proj-row-link" href="/projects/${p.id}" aria-label="Open ${escHtml(p.name)}"></a>
     <div class="proj-row-thumb">${thumbHtml(p)}</div>
     <div class="proj-row-name" title="${escHtml(p.name)}">${escHtml(p.name)}</div>
     <div class="proj-row-meta"><span class="proj-row-meta-count">${metaCount}</span><span class="proj-row-meta-label">${metaLabel}</span></div>
@@ -190,10 +190,7 @@ function makeRow(p) {
     <button class="proj-row-delete" title="Delete project" data-id="${p.id}">✕</button>
   `;
 
-  row.addEventListener('click', e => {
-    if (e.target.closest('.proj-row-delete') || e.target.closest('.proj-row-archive')) return;
-    location.href = `/projects/${p.id}`;
-  });
+  // Navigation handled by the stretched .proj-row-link <a> (native new-tab support).
   row.querySelector('.proj-row-archive').addEventListener('click', e => { e.stopPropagation(); toggleArchive(p); });
   row.querySelector('.proj-row-delete').addEventListener('click', e => { e.stopPropagation(); deleteProject(p); });
   return row;

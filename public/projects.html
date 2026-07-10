@@ -278,6 +278,12 @@
     .proj-card:hover .proj-archive { opacity: 1; }
     .proj-archive:hover { background: rgba(99,102,241,0.85); }
 
+    /* Stretched links make the whole card/row a real <a> (right-click / ⌘-click /
+       middle-click → open in new tab). Action buttons sit above via z-index. */
+    .proj-card-link, .proj-row-link { position: absolute; inset: 0; z-index: 1; }
+    .proj-delete, .proj-archive { z-index: 2; }
+    .proj-row-delete, .proj-row-archive { position: relative; z-index: 2; }
+
     /* ── Archive button (row) ── */
     .proj-row-archive {
       width: 24px; height: 24px; flex-shrink: 0;

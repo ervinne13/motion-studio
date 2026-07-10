@@ -67,14 +67,15 @@ function applyProject() {
   document.getElementById('project-name').value = p.name || 'untitled';
   // Sync settings panel fields (_applyingProject guard prevents re-saving on load)
   const gfpsEl = document.getElementById('gen-fps');
-  if (gfpsEl) gfpsEl.value = String(p.genFps ?? 24);
+  if (gfpsEl) gfpsEl.value = String(p.genFps ?? 30);
   const useSourceFpsEl = document.getElementById('use-source-fps');
   if (useSourceFpsEl) {
     useSourceFpsEl.checked = !!p.useSourceFps;
     if (gfpsEl) gfpsEl.disabled = !!p.useSourceFps;
   }
+  _updateProjectPauseUI();
   const gfrmEl = document.getElementById('gen-frames-per-segment');
-  if (gfrmEl) gfrmEl.value = String(p.genFramesPerSegment ?? 81);
+  if (gfrmEl) gfrmEl.value = String(p.genFramesPerSegment ?? 61);
   const modeEl = document.getElementById('gen-mode');
   if (modeEl) modeEl.value = p.mode ?? 'subject-replacement';
   const arEl = document.getElementById('aspect-ratio');
@@ -85,6 +86,8 @@ function applyProject() {
   if (dsEl) dsEl.value = String(p.defaultSeed ?? -1);
   const resEl = document.getElementById('gen-resolution');
   if (resEl) resEl.value = String(p.megapixels ?? '720p');
+  const adhEl = document.getElementById('gen-source-adherence');
+  if (adhEl) adhEl.value = p.sourceAdherence ?? 'balanced';
   const retryEl = document.getElementById('retry-on-failure');
   if (retryEl) retryEl.checked = !!p.retryOnFailure;
   // Reset flag after Shoelace finishes processing any queued microtasks
@@ -120,7 +123,7 @@ async function _fetchProjJobsHistory(projectId) {
 function updateSegDurationHint(p) {
   const hint = document.getElementById('seg-duration-hint');
   if (!hint) return;
-  const genFrms = p?.genFramesPerSegment ?? 81;
+  const genFrms = p?.genFramesPerSegment ?? 61;
   if (p?.useSourceFps) {
     const clip = p.sourceClips?.[0];
     if (clip?.fps) {
@@ -131,7 +134,7 @@ function updateSegDurationHint(p) {
     }
     return;
   }
-  const genFps  = p?.genFps  ?? 8;
+  const genFps  = p?.genFps  ?? 30;
   const sec     = (genFrms / genFps).toFixed(1);
   hint.textContent = `${genFrms} frames ÷ ${genFps}fps = ~${sec}s per segment`;
 }
@@ -564,6 +567,7 @@ document.getElementById('btn-generate').addEventListener('click', async () => {
   document.getElementById('gen-modal-mode-row').hidden       = isVideoGen;
   document.getElementById('gen-modal-prompt-row').hidden     = isVideoGen;
   document.getElementById('gen-modal-resolution-row').hidden = isVideoGen;
+  document.getElementById('gen-modal-adherence-row').hidden  = isVideoGen;
   const genAudioRow = document.getElementById('gen-modal-pp-audio-row');
   if (genAudioRow) genAudioRow.hidden = isVideoGen;
 
@@ -572,6 +576,7 @@ document.getElementById('btn-generate').addEventListener('click', async () => {
   document.getElementById('gen-modal-mode').value   = p.mode || 'subject-replacement';
   document.getElementById('gen-modal-prompt').value = p.defaultPrompt || '';
   document.getElementById('gen-modal-resolution').value = String(p.megapixels ?? '720p');
+  document.getElementById('gen-modal-source-adherence').value = p.sourceAdherence ?? 'balanced';
   document.getElementById('gen-modal-retry').checked = p.retryOnFailure ?? true;
   document.getElementById('gen-modal-count').textContent = n;
   document.getElementById('generate-modal').hidden  = false;
@@ -739,6 +744,7 @@ document.getElementById('btn-gen-modal-confirm').addEventListener('click', async
   const mode       = document.getElementById('gen-modal-mode').value;
   const prompt     = document.getElementById('gen-modal-prompt').value.trim();
   const resolution = document.getElementById('gen-modal-resolution').value;
+  const sourceAdherence = document.getElementById('gen-modal-source-adherence').value;
   const includeAudio = pp.includeAudio;
 
   // Save mode if changed
@@ -765,6 +771,7 @@ document.getElementById('btn-gen-modal-confirm').addEventListener('click', async
         clipId: clip.id,
         prompt: prompt || undefined,
         megapixels: resolution,
+        sourceAdherence,
         retryOnFailure: retryOnFail,
         autoRenderOnFinish,
         includeAudio,
@@ -1982,7 +1989,7 @@ document.getElementById('gen-fps')?.addEventListener('change', async e => {
   const p = state.project;
   if (!p) return;
   const newVal = Number(e.target.value);
-  if (newVal === (p.genFps ?? 24)) return;
+  if (newVal === (p.genFps ?? 30)) return;
   const res = await fetch(`/api/project/${p.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -2001,7 +2008,7 @@ document.getElementById('gen-frames-per-segment')?.addEventListener('change', as
   const p = state.project;
   if (!p) return;
   const newVal = Number(e.target.value);
-  if (newVal === (p.genFramesPerSegment ?? 81)) return;
+  if (newVal === (p.genFramesPerSegment ?? 61)) return;
   const res = await fetch(`/api/project/${p.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -2023,6 +2030,17 @@ document.getElementById('gen-resolution')?.addEventListener('change', async e =>
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ megapixels: e.target.value }),
+  });
+});
+
+document.getElementById('gen-source-adherence')?.addEventListener('change', async e => {
+  if (_applyingProject) return;
+  const p = state.project;
+  if (!p) return;
+  await fetch(`/api/project/${p.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceAdherence: e.target.value }),
   });
 });
 
@@ -2112,6 +2130,21 @@ async function deleteSegment(segId) {
 }
 
 document.addEventListener('segment:delete', e => deleteSegment(e.detail.segId));
+
+// Delete the segment and every segment after it (shorten the project from here).
+async function deleteSegmentAndAfter(segId) {
+  const p = state.project;
+  if (!p || !segId) return;
+  const idx = p.segments.findIndex(s => s.id === segId);
+  const count = idx === -1 ? 0 : p.segments.length - idx;
+  if (count > 1 && !confirm(`Delete this segment and the ${count - 1} after it (${count} total)?`)) return;
+  const res = await fetch(`/api/project/${p.id}/segments/${segId}/and-after`, { method: 'DELETE' });
+  if (!res.ok) return;
+  const { project } = await res.json();
+  state.project = project;
+  timelineClearSelection();
+  applyProject();
+}
 
 async function setSegmentRef(segId, filename) {
   const p = state.project;
@@ -2263,6 +2296,10 @@ function _showSegProps(segId) {
 }
 document.getElementById('ctx-delete-seg').addEventListener('click', () => {
   if (_selectedSegId) deleteSegment(_selectedSegId);
+});
+
+document.getElementById('ctx-delete-seg-after')?.addEventListener('click', () => {
+  if (_selectedSegId) deleteSegmentAndAfter(_selectedSegId);
 });
 
 document.getElementById('ctx-duplicate-seg')?.addEventListener('click', async () => {
@@ -2498,6 +2535,34 @@ document.getElementById('btn-probe-again')?.addEventListener('click', onProbeSam
 document.getElementById('btn-probe-modal-close')?.addEventListener('click', () => {
   document.getElementById('probe-modal').hidden = true;
 });
+
+// ── Restart server (desktop + mobile, both gated by a confirm modal) ──────────
+function _openRestartModal()  { document.getElementById('restart-confirm-modal').hidden = false; }
+function _closeRestartModal() { document.getElementById('restart-confirm-modal').hidden = true; }
+
+async function _doRestartServer() {
+  _closeRestartModal();
+  showToast('Restarting server… (~10s)', 'info', 15000);
+  try { await fetch('/api/server/restart', { method: 'POST' }); }
+  catch { /* connection drops as the process exits — expected */ }
+
+  // Poll until the server is back (systemd RestartSec=5 + boot), then reload.
+  const deadline = Date.now() + 60000;
+  const tick = async () => {
+    try {
+      const r = await fetch('/api/jobs', { cache: 'no-store' });
+      if (r.ok) { showToast('Server back online', 'success'); setTimeout(() => location.reload(), 800); return; }
+    } catch { /* still down */ }
+    if (Date.now() < deadline) setTimeout(tick, 2000);
+    else showToast('Server did not come back — check the host', 'error', 8000);
+  };
+  setTimeout(tick, 4000); // wait out RestartSec before polling
+}
+
+document.getElementById('btn-restart-server')?.addEventListener('click', _openRestartModal);
+document.getElementById('mob-btn-restart')?.addEventListener('click', _openRestartModal);
+document.getElementById('btn-restart-cancel')?.addEventListener('click', _closeRestartModal);
+document.getElementById('btn-restart-confirm')?.addEventListener('click', _doRestartServer);
 
 document.getElementById('export-modal')?.addEventListener('click', e => {
   if (e.target === document.getElementById('export-modal'))
@@ -3041,10 +3106,15 @@ function _setQueuePausedUI(paused) {
   document.getElementById('pause-icon').hidden  = paused;
   document.getElementById('resume-icon').hidden = !paused;
   const lbl = document.getElementById('pause-all-label');
-  if (lbl) lbl.textContent = paused ? 'Resume' : 'Pause Pending';
+  if (lbl) lbl.textContent = paused ? 'Resume' : 'Pause Project';
 }
 
-fetch('/api/queue-status').then(r => r.json()).then(d => _setQueuePausedUI(d.paused)).catch(() => {});
+// Reflect the CURRENT project's pause state (pause is per-project).
+function _updateProjectPauseUI() {
+  const p = state.project;
+  if (!p) return;
+  fetch(`/api/project/${p.id}/pause-status`).then(r => r.json()).then(d => _setQueuePausedUI(d.paused)).catch(() => {});
+}
 
 document.getElementById('btn-upscale-done')?.addEventListener('click', async () => {
   const p = state.project;
@@ -3070,12 +3140,14 @@ document.getElementById('btn-upscale-done')?.addEventListener('click', async () 
 });
 
 document.getElementById('btn-pause-all')?.addEventListener('click', async () => {
+  const p = state.project;
+  if (!p) return;
   const isPaused = document.getElementById('btn-pause-all').classList.contains('paused');
-  const res = await fetch(`/api/jobs/${isPaused ? 'resume' : 'pause'}-all`, { method: 'POST' });
+  const res = await fetch(`/api/project/${p.id}/${isPaused ? 'resume' : 'pause'}`, { method: 'POST' });
   if (res.ok) {
     const { paused } = await res.json();
     _setQueuePausedUI(paused);
-    showToast(paused ? 'Queue paused' : 'Queue resumed', paused ? 'info' : 'success');
+    showToast(paused ? 'This project paused — other projects keep running' : 'Project resumed', paused ? 'info' : 'success');
   }
 });
 

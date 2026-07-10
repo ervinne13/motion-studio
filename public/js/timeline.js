@@ -305,9 +305,14 @@ function drawSegments() {
         ctx.fillText(`Segment ${idx + 1} · 16fps · ${seg.frameCount} frames`, Math.max(x, 0) + 20, segY + rh / 2);
       } else {
         const clip         = project.sourceClips?.find(c => c.id === seg.sourceClipId);
-        const effectiveFps = project.useSourceFps && clip?.fps ? clip.fps : (project.genFps ?? 24);
-        const genFrames    = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : (project.genFramesPerSegment ?? 81);
-        const fpsLabel     = project.useSourceFps && clip?.fps ? `${clip.fps % 1 === 0 ? clip.fps : clip.fps.toFixed(2)} fps` : `${effectiveFps}fps`;
+        // Match the backend's effectiveGenFps: never upscale — cap the target at the
+        // source fps. (Using uncapped genFps here mismatched segmentation and showed
+        // the wrong count, e.g. 61 → 62 on a ~29.5fps clip.)
+        const effectiveFps = clip?.fps
+          ? (project.useSourceFps ? clip.fps : Math.min(project.genFps ?? 30, clip.fps))
+          : (project.genFps ?? 30);
+        const genFrames    = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : (project.genFramesPerSegment ?? 61);
+        const fpsLabel     = `${effectiveFps % 1 === 0 ? effectiveFps : effectiveFps.toFixed(2)} fps`;
         const prevSeg      = idx > 0 ? segLayout[idx - 1] : null;
         const isFirstOfClip = !prevSeg || prevSeg.sourceClipId !== seg.sourceClipId;
         const isBase       = isFirstOfClip || !!seg.useBaseWorkflow;

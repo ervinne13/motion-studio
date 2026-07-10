@@ -42,6 +42,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <button class="btn" id="btn-restart-server" title="Restart the Motion Studio server (recovers the queue, picks up deploys)">⟳ Restart Server</button>
         <button class="btn" id="btn-probe-sample" disabled title="Render one sample frame (~20-30s) to check the SCAIL identity before committing a full generation">⚡ Probe Sample Frame</button>
         <button class="btn" id="btn-export" disabled>▶ Render</button>
         <button class="btn btn-primary" id="btn-generate" disabled>Generate 0 →</button>
@@ -153,8 +154,8 @@
                 <option value="1">1 fps</option>
                 <option value="8">8 fps</option>
                 <option value="16">16 fps</option>
-                <option value="24" selected>24 fps</option>
-                <option value="30">30 fps</option>
+                <option value="24">24 fps</option>
+                <option value="30" selected>30 fps</option>
               </select>
             </div>
             <!-- Hidden for now because we don't have a way to edit video placement anyway (yet) -->
@@ -175,10 +176,11 @@
               <select class="form-control" id="gen-frames-per-segment">
                 <option value="13">13 frames</option>
                 <option value="49">49 frames</option>
-                <option value="81" selected>81 frames</option>
+                <option value="61" selected>61 frames</option>
+                <option value="81">81 frames</option>
                 <option value="121">121 frames</option>
               </select>
-              <small class="field-hint-text" id="seg-duration-hint">81 frames ÷ 24fps = ~3.4s per segment</small>
+              <small class="field-hint-text" id="seg-duration-hint">61 frames ÷ 30fps = ~2.0s per segment</small>
             </div>
             <div class="field-group">
               <label for="gen-resolution">Resolution</label>
@@ -189,6 +191,15 @@
                 <option value="720p" selected>720p — Native (default, per source)</option>
                 <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
               </select>
+            </div>
+            <div class="field-group">
+              <label for="gen-source-adherence">Source Adherence</label>
+              <select class="form-control" id="gen-source-adherence">
+                <option value="strong">Strong — tightest motion, most face leakage</option>
+                <option value="balanced" selected>Balanced — releases the face late (default)</option>
+                <option value="weak">Weak — identity-preserving, looser motion</option>
+              </select>
+              <small class="field-hint-text">Lower = less face distortion from a strong source, but looser motion tracking.</small>
             </div>
             <div class="field-group" style="flex-direction:row;align-items:center;gap:8px">
               <input type="checkbox" id="retry-on-failure">
@@ -355,7 +366,7 @@
             <button class="pause-all-btn" id="btn-pause-all">
               <svg id="pause-icon" viewBox="0 0 20 20" fill="currentColor" width="13" height="13"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
               <svg id="resume-icon" viewBox="0 0 20 20" fill="currentColor" width="13" height="13" hidden><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clip-rule="evenodd"/></svg>
-              <span id="pause-all-label">Pause Pending</span>
+              <span id="pause-all-label">Pause Project</span>
             </button>
             <span id="proj-elapsed-label"></span>
           </div>
@@ -450,6 +461,10 @@
       <svg viewBox="0 0 20 20" fill="currentColor" style="width:14px;height:14px;flex-shrink:0"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
       Delete segment
     </button>
+    <button class="ctx-item" id="ctx-delete-seg-after">
+      <svg viewBox="0 0 20 20" fill="currentColor" style="width:14px;height:14px;flex-shrink:0"><path fill-rule="evenodd" d="M3 4a1 1 0 011-1h3a1 1 0 010 2H5v10h2a1 1 0 010 2H4a1 1 0 01-1-1V4zm7.293 2.293a1 1 0 011.414 0L14 8.586V7a1 1 0 112 0v4a1 1 0 01-1 1h-4a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+      Delete this &amp; everything after
+    </button>
     <button class="ctx-item" id="ctx-duplicate-seg">
       <svg viewBox="0 0 20 20" fill="currentColor" style="width:14px;height:14px;flex-shrink:0"><path d="M7 9a2 2 0 012-2h6a2 2 0 012 2v6a2 2 0 01-2 2H9a2 2 0 01-2-2V9zm-4-4a2 2 0 012-2h6a2 2 0 012 2v2H9a4 4 0 00-4 4v2H5a2 2 0 01-2-2V5z"/></svg>
       Duplicate segment
@@ -531,6 +546,14 @@
             <!-- <option value="1.0">1.0 MP — Ultra (~20min/seg)</option> -->
           </select>
         </div>
+        <div class="field-group" id="gen-modal-adherence-row">
+          <label for="gen-modal-source-adherence" style="font-size:12px;font-weight:600;color:var(--sl-color-neutral-700)">Source Adherence</label>
+          <select class="form-control" id="gen-modal-source-adherence">
+            <option value="strong">Strong — tightest motion, most face leakage</option>
+            <option value="balanced" selected>Balanced — releases the face late (default)</option>
+            <option value="weak">Weak — identity-preserving, looser motion</option>
+          </select>
+        </div>
       </div>
       <div class="modal-actions">
         <button class="modal-btn-cancel" id="btn-gen-modal-cancel">Cancel</button>
@@ -582,6 +605,21 @@
   </div>
 
   <!-- Clear pending jobs modal -->
+  <div id="restart-confirm-modal" class="modal-backdrop" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <h2 class="modal-title">Restart Server?</h2>
+      <p style="color:var(--sl-color-neutral-600);font-size:0.875rem;margin:0 0 20px">
+        The server will restart (~10s of downtime). <strong>A generation in progress will be
+        interrupted and restarted from scratch</strong> — the queue resets to pending on boot,
+        and this page reloads when the server is back.
+      </p>
+      <div class="modal-actions">
+        <button class="modal-btn-cancel" id="btn-restart-cancel">Cancel</button>
+        <button class="btn" style="background:var(--sl-color-danger-600);color:#fff" id="btn-restart-confirm">Restart Server</button>
+      </div>
+    </div>
+  </div>
+
   <div id="clear-pending-modal" class="modal-backdrop" hidden>
     <div class="modal-box" role="dialog" aria-modal="true">
       <h2 class="modal-title">Clear Pending Jobs?</h2>
@@ -679,6 +717,7 @@
     <header class="mob-header">
       <a href="/projects" class="mob-back">← Projects</a>
       <span class="mob-proj-name" id="mob-proj-name">Loading…</span>
+      <button class="mob-restart" id="mob-btn-restart" title="Restart server" style="margin-left:auto;background:none;border:none;font-size:20px;padding:4px 8px;cursor:pointer;color:inherit">⟳</button>
     </header>
     <div class="mob-body" id="mob-body">
       <div class="mob-empty">Loading project…</div>

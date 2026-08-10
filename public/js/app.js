@@ -75,7 +75,7 @@ function applyProject() {
   }
   _updateProjectPauseUI();
   const gfrmEl = document.getElementById('gen-frames-per-segment');
-  if (gfrmEl) gfrmEl.value = String(p.genFramesPerSegment ?? 61);
+  if (gfrmEl) gfrmEl.value = String(p.genFramesPerSegment ?? 29);
   const modeEl = document.getElementById('gen-mode');
   if (modeEl) modeEl.value = p.mode ?? 'subject-replacement';
   const arEl = document.getElementById('aspect-ratio');
@@ -123,7 +123,7 @@ async function _fetchProjJobsHistory(projectId) {
 function updateSegDurationHint(p) {
   const hint = document.getElementById('seg-duration-hint');
   if (!hint) return;
-  const genFrms = p?.genFramesPerSegment ?? 61;
+  const genFrms = p?.genFramesPerSegment ?? 29;
   if (p?.useSourceFps) {
     const clip = p.sourceClips?.[0];
     if (clip?.fps) {
@@ -2008,7 +2008,7 @@ document.getElementById('gen-frames-per-segment')?.addEventListener('change', as
   const p = state.project;
   if (!p) return;
   const newVal = Number(e.target.value);
-  if (newVal === (p.genFramesPerSegment ?? 61)) return;
+  if (newVal === (p.genFramesPerSegment ?? 29)) return;
   const res = await fetch(`/api/project/${p.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },

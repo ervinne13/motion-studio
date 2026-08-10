@@ -13,6 +13,7 @@ import { basename } from 'path';
 import {
   createProject, loadProject, saveProject, withProjectLock,
   computeSegments, effectiveGenFps, uploadsDir, thumbsDir, projectDir,
+  DEFAULT_GEN_FRAMES,
 } from './lib/project.js';
 import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, cancelProjectPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused, pauseProject, resumeProject, isProjectPaused } from './lib/queue.js';
 import { generateQwenEdit } from './lib/generate.js';
@@ -126,7 +127,7 @@ app.patch('/api/project/:id', async (req, res) => {
       allowed.forEach(k => { if (req.body[k] !== undefined) project[k] = req.body[k]; });
 
       if (req.body.genFps !== undefined || req.body.genFramesPerSegment !== undefined || req.body.useSourceFps !== undefined) {
-        const genFrms = project.genFramesPerSegment || 81;
+        const genFrms = project.genFramesPerSegment || DEFAULT_GEN_FRAMES;
         const clipsWithSegs = new Set(project.segments.map(s => s.sourceClipId));
         project.segments = project.sourceClips
           .filter(clip => clipsWithSegs.has(clip.id))
@@ -288,7 +289,7 @@ app.post('/api/project/:id/clips/:clipId/segments', async (req, res) => {
     if (!clipSnap) return res.status(404).json({ error: 'Clip not found' });
 
     const genFps  = effectiveGenFps(projectSnap, clipSnap.fps);
-    const genFrms = projectSnap.genFramesPerSegment || 81;
+    const genFrms = projectSnap.genFramesPerSegment || DEFAULT_GEN_FRAMES;
     const clipPath = join(uploadsDir(id), clipSnap.filename);
 
     await repairClipAudio(clipPath).catch(() => {});

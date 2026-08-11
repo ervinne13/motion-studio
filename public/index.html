@@ -172,17 +172,9 @@
               </select>
             </div>
             <div class="field-group">
-              <label for="gen-frames-per-segment">Frames per Segment</label>
-              <select class="form-control" id="gen-frames-per-segment">
-                <option value="13">13 frames</option>
-                <option value="25">25 frames</option>
-                <option value="29" selected>29 frames (default — fewest artifacts)</option>
-                <option value="49">49 frames</option>
-                <option value="61">61 frames</option>
-                <option value="81">81 frames</option>
-                <option value="121">121 frames</option>
-              </select>
-              <small class="field-hint-text" id="seg-duration-hint">29 frames ÷ 30fps = ~1.0s per segment</small>
+              <label>Frames per Segment</label>
+              <div class="form-control" style="display:flex;align-items:center;opacity:.7;cursor:not-allowed">81-frame window · 76-frame step · 5 anchor</div>
+              <small class="field-hint-text" id="seg-duration-hint">Fixed to the SCAIL-2 trained regime — not configurable</small>
             </div>
             <div class="field-group">
               <label for="gen-resolution">Resolution</label>

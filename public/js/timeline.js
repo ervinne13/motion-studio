@@ -311,7 +311,7 @@ function drawSegments() {
         const effectiveFps = clip?.fps
           ? (project.useSourceFps ? clip.fps : Math.min(project.genFps ?? 30, clip.fps))
           : (project.genFps ?? 30);
-        const genFrames    = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : (project.genFramesPerSegment ?? 29);
+        const genFrames    = clip?.fps ? Math.round(seg.frameCount / clip.fps * effectiveFps) : 76;
         const fpsLabel     = `${effectiveFps % 1 === 0 ? effectiveFps : effectiveFps.toFixed(2)} fps`;
         const prevSeg      = idx > 0 ? segLayout[idx - 1] : null;
         const isFirstOfClip = !prevSeg || prevSeg.sourceClipId !== seg.sourceClipId;

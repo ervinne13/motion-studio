@@ -13,7 +13,6 @@ import { basename } from 'path';
 import {
   createProject, loadProject, saveProject, withProjectLock,
   computeSegments, effectiveGenFps, uploadsDir, thumbsDir, projectDir,
-  DEFAULT_GEN_FRAMES,
 } from './lib/project.js';
 import { enqueue, getJob, getTodayJobs, getAllDoneJobs, getJobsForProject, subscribeJob, subscribeAll, cancelJob, cancelAllPending, cancelProjectPending, forceRelease, resumeOnStartup, pauseAllJobs, resumeAllJobs, isQueuePaused, pauseProject, resumeProject, isProjectPaused } from './lib/queue.js';
 import { generateQwenEdit } from './lib/generate.js';
@@ -123,17 +122,18 @@ app.patch('/api/project/:id', async (req, res) => {
   try {
     const project = await withProjectLock(id, async () => {
       const project = await loadProject(id);
-      const allowed = ['name', 'mode', 'fps', 'aspectRatio', 'defaultPrompt', 'defaultSeed', 'genFps', 'genFramesPerSegment', 'useSourceFps', 'archived', 'megapixels', 'sourceAdherence', 'retryOnFailure'];
+      // genFramesPerSegment is deliberately NOT accepted — segment length is fixed by the
+      // SCAIL-2 trained regime (see lib/project.js). Only fps still moves the boundaries.
+      const allowed = ['name', 'mode', 'fps', 'aspectRatio', 'defaultPrompt', 'defaultSeed', 'genFps', 'useSourceFps', 'archived', 'megapixels', 'sourceAdherence', 'retryOnFailure'];
       allowed.forEach(k => { if (req.body[k] !== undefined) project[k] = req.body[k]; });
 
-      if (req.body.genFps !== undefined || req.body.genFramesPerSegment !== undefined || req.body.useSourceFps !== undefined) {
-        const genFrms = project.genFramesPerSegment || DEFAULT_GEN_FRAMES;
+      if (req.body.genFps !== undefined || req.body.useSourceFps !== undefined) {
         const clipsWithSegs = new Set(project.segments.map(s => s.sourceClipId));
         project.segments = project.sourceClips
           .filter(clip => clipsWithSegs.has(clip.id))
           .flatMap(clip => {
             const genFps = effectiveGenFps(project, clip.fps);
-            return computeSegments(clip.id, clip.totalFrames, clip.fps, genFps, genFrms);
+            return computeSegments(clip.id, clip.totalFrames, clip.fps, genFps);
           });
       }
 
@@ -289,7 +289,6 @@ app.post('/api/project/:id/clips/:clipId/segments', async (req, res) => {
     if (!clipSnap) return res.status(404).json({ error: 'Clip not found' });
 
     const genFps  = effectiveGenFps(projectSnap, clipSnap.fps);
-    const genFrms = projectSnap.genFramesPerSegment || DEFAULT_GEN_FRAMES;
     const clipPath = join(uploadsDir(id), clipSnap.filename);
 
     await repairClipAudio(clipPath).catch(() => {});
@@ -321,7 +320,7 @@ app.post('/api/project/:id/clips/:clipId/segments', async (req, res) => {
         clip.totalFrames = convResult.newTotal;
         if (!project.assets.includes(convResult.newName)) project.assets.push(convResult.newName);
       }
-      const newSegs = computeSegments(clipId, clip.totalFrames, clip.fps, genFps, genFrms);
+      const newSegs = computeSegments(clipId, clip.totalFrames, clip.fps, genFps);
       project.segments.push(...newSegs);
       await saveProject(project);
       return project;

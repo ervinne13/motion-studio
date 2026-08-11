@@ -5,6 +5,11 @@ import { playerBuildPlaylist, playerSeek, playerToggleGenSeg } from './player.js
 // Per-segment overlay visibility — read by timeline.js draw to dim hidden segments
 window._hiddenGenSegIds = new Set();
 
+// SCAIL-2 trained regime, mirrored from lib/project.js (browser can't import server code).
+// Fixed, not configurable — see ARTIFACT-FIX.md.
+const SCAIL_WINDOW_FRAMES = 81;
+const SCAIL_STEP_FRAMES   = 76;
+
 // ── Project init ───────────────────────────────────────────────
 async function initProject() {
   // URL takes priority: /projects/:id
@@ -74,8 +79,6 @@ function applyProject() {
     if (gfpsEl) gfpsEl.disabled = !!p.useSourceFps;
   }
   _updateProjectPauseUI();
-  const gfrmEl = document.getElementById('gen-frames-per-segment');
-  if (gfrmEl) gfrmEl.value = String(p.genFramesPerSegment ?? 29);
   const modeEl = document.getElementById('gen-mode');
   if (modeEl) modeEl.value = p.mode ?? 'subject-replacement';
   const arEl = document.getElementById('aspect-ratio');
@@ -120,23 +123,20 @@ async function _fetchProjJobsHistory(projectId) {
   } catch {}
 }
 
+// Segment length is fixed by the SCAIL-2 trained regime (81-frame window, 76-frame
+// step, 5-frame anchor) — the hint now only reports how long that lands in seconds
+// at the project's fps.
 function updateSegDurationHint(p) {
   const hint = document.getElementById('seg-duration-hint');
   if (!hint) return;
-  const genFrms = p?.genFramesPerSegment ?? 29;
-  if (p?.useSourceFps) {
-    const clip = p.sourceClips?.[0];
-    if (clip?.fps) {
-      const sec = (genFrms / clip.fps).toFixed(1);
-      hint.textContent = `${genFrms} frames ÷ ${clip.fps.toFixed(2)}fps (source) = ~${sec}s per segment`;
-    } else {
-      hint.textContent = `${genFrms} frames ÷ source fps`;
-    }
+  const clip   = p?.sourceClips?.[0];
+  const genFps = p?.useSourceFps ? clip?.fps : (p?.genFps ?? 30);
+  if (!genFps) {
+    hint.textContent = 'Fixed: 81-frame window · 76-frame step · 5 anchor (SCAIL-2 trained)';
     return;
   }
-  const genFps  = p?.genFps  ?? 30;
-  const sec     = (genFrms / genFps).toFixed(1);
-  hint.textContent = `${genFrms} frames ÷ ${genFps}fps = ~${sec}s per segment`;
+  const sec = (SCAIL_STEP_FRAMES / genFps).toFixed(1);
+  hint.textContent = `Fixed 76-frame step ÷ ${genFps.toFixed ? genFps.toFixed(2).replace(/\.00$/, '') : genFps}fps = ~${sec}s per segment (first: ~${(SCAIL_WINDOW_FRAMES / genFps).toFixed(1)}s)`;
 }
 
 // ── Header project name ────────────────────────────────────────
@@ -1994,25 +1994,6 @@ document.getElementById('gen-fps')?.addEventListener('change', async e => {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ genFps: newVal }),
-  });
-  if (!res.ok) return;
-  const { project } = await res.json();
-  state.project = project;
-  updateSegDurationHint(project);
-  timelineSetProject(project);
-  updateGenerateButton();
-});
-
-document.getElementById('gen-frames-per-segment')?.addEventListener('change', async e => {
-  if (_applyingProject) return;
-  const p = state.project;
-  if (!p) return;
-  const newVal = Number(e.target.value);
-  if (newVal === (p.genFramesPerSegment ?? 29)) return;
-  const res = await fetch(`/api/project/${p.id}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ genFramesPerSegment: newVal }),
   });
   if (!res.ok) return;
   const { project } = await res.json();
